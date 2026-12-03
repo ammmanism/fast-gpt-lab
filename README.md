@@ -33,7 +33,7 @@
 ### Architecture (diagrams in [`docs/architecture.md`](docs/architecture.md))
 
 - **GPT core**: `src/vanilla/model.py` — SwiGLU, Pre-Norm, weight-tied LM head, optional RoPE
-- **Triton kernels**: `src/kernels/` — FlashAttention-v3 (fwd), Fused SwiGLU, Fused LayerNorm+Residual, RoPE
+- **Attention & kernels**: `src/kernels/` — training routes to PyTorch SDPA (FlashAttention backend on CUDA); a standalone Triton FlashAttention **forward** exists for inference/no-grad (its backward raises `NotImplementedError`); fused SwiGLU, LayerNorm+Residual, and RoPE are wired into the model via `use_triton_kernels`
 - **Training**: `src/vanilla/train.py` — AdamW decoupled WD, AMP, gradient accumulation, W&B
 - **Distributed**: `training/` — FSDP/DDP via SLURM/MPI native bootstrap
 - **Evaluation**: `eval/` — HellaSwag, WikiText-103 perplexity
@@ -90,19 +90,19 @@ make tui
 | `make test` | Full pytest suite with type checking |
 | `make lint` | ruff + mypy — zero-error CI gate |
 
-**Model size presets** (`src/vanilla/config.py`):
+**Model size presets** (`src/vanilla/config.py` — classmethods):
 
 ```python
-GPTConfig.MICRO   # 6M  params — smoke test, fits any GPU
-GPTConfig.SMALL   # 85M params — research scale
-GPTConfig.MEDIUM  # 350M params — publication scale
+GPTConfig.micro()       # 2L/2H/64D, ctx 64 — CPU smoke test (what CI runs)
+GPTConfig.gpt2_small()  # 12L/12H/768D — 124M params (124.37M measured in the T4 run)
+GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyond
 ```
 
 ---
 
 ### Engineering Whitepaper — Architectural Decision Records
 
-> 15 ADRs govern every non-obvious choice. Key decisions summarized below.
+> 14 ADRs live in [`docs/`](docs/) (`ADR-001`–`ADR-015`, with an `ADR-004` numbering gap). Key decisions summarized below.
 
 ### ADR-001 · SwiGLU over GELU
 
@@ -117,16 +117,16 @@ GPTConfig.MEDIUM  # 350M params — publication scale
 
 ---
 
-### ADR-002 · FlashAttention-v3 over `F.scaled_dot_product_attention`
+### ADR-002 · SDPA for training; Triton FlashAttention forward as a readable reference
 
-**Decision**: Custom Triton implementation of FlashAttention-v3 with online softmax, rather than PyTorch's built-in SDPA.
+**Decision**: Training attention routes through `F.scaled_dot_product_attention` (`is_causal=True`), which dispatches to PyTorch's FlashAttention / memory-efficient CUDA backends. A hand-written Triton FlashAttention **forward** (`src/kernels/flash_attention.py`, online softmax, O(N) memory) exists as a standalone no-grad path; its backward is deliberately **not** implemented — `src/kernels/flash_attn_bwd.py` raises `NotImplementedError` rather than returning uninitialized memory.
 
 **Rationale**:
-- PyTorch SDPA is a black box — cannot instrument, cannot fuse with RoPE, cannot control tiling strategy.
-- FA-v3 with online softmax reduces attention memory from `O(n²)` to `O(n)` — critical at seq_len > 4096.
-- Custom kernel allows direct fusion with RoPE application inside the attention loop, saving one full materialization of Q/K.
+- SDPA gives correct gradients with zero kernel-maintenance cost.
+- The Triton forward keeps attention non-black-box in this repo: tiling, online softmax, and the log-sum-exp normalisation are all readable Triton.
+- A fake backward would silently corrupt training; failing loudly is the honest failure mode.
 
-**Trade-off**: Triton kernel maintenance burden. Mitigated by pinned `triton==2.3.x` in `pyproject.toml`.
+**Trade-off**: The Triton forward is not dispatched by `GPT.forward` (the `use_flash_attn` config flag is currently unused) — call `flash_attention()` explicitly for the no-grad path. A fused backward is future work.
 
 ---
 
@@ -169,7 +169,7 @@ GPTConfig.MEDIUM  # 350M params — publication scale
 
 ---
 
-*See `/docs/adr/` for ADR-006 through ADR-015 covering: GQA configuration, BF16 AMP strategy, atomic checkpointing design, streaming data sharding, MFU normalization choice, KVCache eviction policy, INT8 calibration strategy, continuous batching queue design, and TUI rendering architecture.*
+*The remaining decisions are documented in [`docs/`](docs/): ADR-006 KV cache · ADR-007 quantization · ADR-008 telemetry · ADR-009 streaming datasets · ADR-010 multi-node · ADR-011 MFU tracking · ADR-012 trace visualization · ADR-013 tensor-core alignment · ADR-014 benchmarking standards · ADR-015 FastAPI streaming.*
 
 ---
 
@@ -177,8 +177,8 @@ GPTConfig.MEDIUM  # 350M params — publication scale
 
 Key mathematical results underpinning the implementation:
 
-**Attention Memory Complexity** (`docs/math_rigor.md`):
-Standard attention materializes the full `n × n` attention matrix — `O(n²)` memory. FlashAttention-v3 with online softmax computes attention in tiles, never materializing the full matrix — proven `O(n)` HBM footprint with identical numerical output.
+**Attention Memory Complexity** ([`src/kernels/flash_attention.py`](src/kernels/flash_attention.py)):
+Standard attention materializes the full `n × n` attention matrix — `O(n²)` memory. The Triton forward computes attention in tiles with online softmax, never materializing the full matrix — an `O(n)` HBM footprint, numerically equivalent up to floating-point rounding.
 
 **MFU Normalization** (`profiling/flop_calculator.py`):
 Following Hoffmann et al. (Chinchilla), MFU is computed as:
@@ -187,8 +187,8 @@ MFU = (6 × N × tokens_per_second) / peak_hardware_TFLOPS
 ```
 where `6N` accounts for both forward and backward pass FLOPs. This provides a hardware-agnostic efficiency metric comparable across GPU generations.
 
-**BPE Compression** (`docs/bpe_math.md`):
-Formal derivation of tokenizer compression ratio as a function of merge operations, with O-notation bounds on vocabulary construction time.
+**BPE Compression** ([`src/tokenizer/bpe.py`](src/tokenizer/bpe.py)):
+Byte-level BPE trained from scratch — GPT-2 regex pre-tokenisation, then iterative most-frequent-pair merges (`O(N·V)` for N = corpus size, V = vocab size, per the module docstring); `encode` applies learned merges in priority order with a per-chunk cache.
 
 ---
 
@@ -210,7 +210,7 @@ make train-small RESUME=checkpoints/step_10000.pt
 make train-small WANDB_PROJECT=fast-gpt-lab
 ```
 
-CI enforces: unit tests, kernel correctness tests, MFU regression gate (fails if MFU drops >5% from baseline), and full type checking via `mypy --strict`.
+CI enforces ([CI](.github/workflows/ci.yml) · [Performance Regression Check](.github/workflows/bench.yml)): `ruff check .` and the `eval/` test suite (including kernel-parity tests) on every push/PR, plus a CPU smoke of the model forward pass and the BPE roundtrip. No MFU regression gate or `mypy` runs today.
 
 ---
 
