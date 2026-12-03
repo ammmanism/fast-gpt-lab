@@ -4,6 +4,7 @@ Paper-to-code implementation that is both readable AND fast.
 Uses torch.nn.functional.scaled_dot_product_attention (FlashAttention backend).
 """
 import math
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -19,10 +20,8 @@ try:
 
     _HAS_FUSED_KERNELS = True
 except Exception:  # pragma: no cover - optional acceleration
-    fused_layer_norm = None
-    fused_swiglu = None
-    apply_rotary_emb = None
-    precompute_rope_freqs = None
+    # Fallback sentinels: every call site guards with _HAS_FUSED_KERNELS.
+    fused_layer_norm = fused_swiglu = apply_rotary_emb = precompute_rope_freqs = None  # type: ignore[assignment]
     _HAS_FUSED_KERNELS = False
 
 # ─── KV cache plumbing ────────────────────────────────────────────────────────
@@ -116,9 +115,9 @@ class CausalSelfAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        rope_cos: torch.Tensor = None,
-        rope_sin: torch.Tensor = None,
-        cache: KVCache = None,
+        rope_cos: torch.Tensor | None = None,
+        rope_sin: torch.Tensor | None = None,
+        cache: KVCache | None = None,
         pos_offset: int = 0,
     ) -> torch.Tensor:
         B, T, C = x.shape  # batch, seq_len, n_embd
@@ -227,9 +226,9 @@ class Block(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        rope_cos: torch.Tensor = None,
-        rope_sin: torch.Tensor = None,
-        cache: KVCache = None,
+        rope_cos: torch.Tensor | None = None,
+        rope_sin: torch.Tensor | None = None,
+        cache: KVCache | None = None,
         pos_offset: int = 0,
     ) -> torch.Tensor:
         if self.use_triton:
@@ -256,6 +255,11 @@ class GPT(nn.Module):
     ✓ No bias in attention/FFN → matches GPT-NeoX & LLaMA convention
     ✓ sdpa() backend → FlashAttention-v2/v3 on CUDA automatically
     """
+
+    # Registered via register_buffer() in __init__ (use_rope=True only).
+    # Class-level annotations give mypy the declared type (Module.__getattr__ is too loose).
+    rope_cos: torch.Tensor
+    rope_sin: torch.Tensor
 
     def __init__(self, config: GPTConfig):
         super().__init__()
@@ -305,9 +309,9 @@ class GPT(nn.Module):
 
     def forward(
         self,
-        idx: torch.Tensor,            # (B, T) token indices
-        targets: torch.Tensor = None, # (B, T) shifted targets for LM loss
-        caches: KVCacheStack | list[KVCache] = None,  # optional per-layer KV cache
+        idx: torch.Tensor,                      # (B, T) token indices
+        targets: torch.Tensor | None = None,    # (B, T) shifted targets for LM loss
+        caches: KVCacheStack | list[KVCache] | None = None,  # optional per-layer KV cache
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """
         Forward pass.  When ``caches`` is given, ``idx`` holds only the *new*
@@ -327,6 +331,8 @@ class GPT(nn.Module):
         # ── Forward pass ──────────────────────────────────────────────────────
         tok_emb = self.transformer["wte"](idx)          # (B, T, n_embd)
 
+        rope_cos: torch.Tensor | None
+        rope_sin: torch.Tensor | None
         if use_rope:
             # RoPE: no learned positional embeddings; positions handled in attention
             x = self.transformer["drop"](tok_emb)
@@ -339,7 +345,8 @@ class GPT(nn.Module):
             x = self.transformer["drop"](tok_emb + pos_emb)
             rope_cos = rope_sin = None
 
-        for i, block in enumerate(self.transformer["h"]):
+        blocks = cast(nn.ModuleList, self.transformer["h"])
+        for i, block in enumerate(blocks):
             layer_cache = stack[i] if stack is not None else None
             x = block(x, rope_cos, rope_sin, layer_cache, pos_offset)
 
@@ -372,9 +379,9 @@ class GPT(nn.Module):
     def init_kv_caches(
         self,
         batch_size: int,
-        max_seq_len: int = None,
-        device: torch.device | str = None,
-        dtype: torch.dtype = None,
+        max_seq_len: int | None = None,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
     ) -> KVCacheStack:
         """
         Allocate a per-layer KV cache for inference.  ``max_seq_len`` defaults to
@@ -386,6 +393,7 @@ class GPT(nn.Module):
             device = self.lm_head.weight.device
         if dtype is None:
             dtype = self.lm_head.weight.dtype
+        device = torch.device(device)  # accept plain strings too
         head_dim = self.config.n_embd // self.config.n_head
         layers = [KVCache.create(batch_size, max_seq_len, self.config.n_head, head_dim, dtype, device)
                   for _ in range(self.config.n_layer)]
@@ -397,8 +405,8 @@ class GPT(nn.Module):
         idx: torch.Tensor,
         max_new_tokens: int,
         temperature: float = 1.0,
-        top_k: int = None,
-        top_p: float = None,
+        top_k: int | None = None,
+        top_p: float | None = None,
         use_cache: bool = True,
     ) -> torch.Tensor:
         """
@@ -432,8 +440,8 @@ class GPT(nn.Module):
         self,
         logits: torch.Tensor,
         temperature: float,
-        top_k: int,
-        top_p: float,
+        top_k: int | None,
+        top_p: float | None,
     ) -> torch.Tensor:
         """Sample one next token from (B, 1, vocab) logits → (B, 1) token ids."""
         logits = logits[:, -1, :] / temperature     # (B, vocab)
@@ -459,8 +467,8 @@ class GPT(nn.Module):
         idx: torch.Tensor,
         max_new_tokens: int,
         temperature: float,
-        top_k: int,
-        top_p: float,
+        top_k: int | None,
+        top_p: float | None,
     ) -> torch.Tensor:
         """Decode with a KV cache: prefill the prompt once, then feed one token per step."""
         caches = self.init_kv_caches(

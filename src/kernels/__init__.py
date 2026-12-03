@@ -4,22 +4,23 @@ __init__.py — src/kernels package
 try:
     from .flash_attention import FlashAttentionV3, flash_attention
 except ImportError:
-    FlashAttentionV3 = None
-    flash_attention = None
+    # Optional-acceleration fallbacks; every use site guards with `is not None`.
+    FlashAttentionV3 = None  # type: ignore[assignment, misc]
+    flash_attention = None  # type: ignore[assignment]
 
 try:
     from .fp8_utils import FP8Context, is_fp8_available
 except ImportError:
-    FP8Context = None
+    FP8Context = None  # type: ignore[assignment, misc]
 
-    def is_fp8_available():
+    def is_fp8_available() -> bool:
         return False
 
 try:
     from .swiglu import FusedSwiGLULinear, fused_swiglu
 except ImportError:
-    FusedSwiGLULinear = None
-    fused_swiglu = None
+    FusedSwiGLULinear = None  # type: ignore[assignment, misc]
+    fused_swiglu = None  # type: ignore[assignment]
 
 from .quantization import (
     QuantizedLinear,

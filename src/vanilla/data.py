@@ -34,9 +34,9 @@ class DataLoader:
         self.device = device
 
         # Find all shard files for this split
-        data_dir = Path(data_dir)
-        shards = sorted(data_dir.glob(f"{split}_*.bin"))
-        assert shards, f"No data shards found for split '{split}' in {data_dir}"
+        data_path = Path(data_dir)
+        shards = sorted(data_path.glob(f"{split}_*.bin"))
+        assert shards, f"No data shards found for split '{split}' in {data_path}"
         self.shards = shards
 
         self._shard_idx = 0

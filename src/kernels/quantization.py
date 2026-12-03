@@ -78,11 +78,12 @@ class QuantizedLinear(nn.Module):
         q_linear.q_weight.data = q_weight
         q_linear.scale.data = scale
         if linear.bias is not None:
+            assert q_linear.bias is not None
             q_linear.bias.data = linear.bias.data
         return q_linear
 
 
-def quantize_model_int8(model: nn.Module, per_channel: bool = False, skip_layers: list[str] = None) -> nn.Module:
+def quantize_model_int8(model: nn.Module, per_channel: bool = False, skip_layers: list[str] | None = None) -> nn.Module:
     """
     Recursively replace all Linear layers with QuantizedLinear.
     

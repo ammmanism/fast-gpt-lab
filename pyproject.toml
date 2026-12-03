@@ -46,6 +46,7 @@ dev-dependencies = [
     "rich",
     "httpx2",
     "datasets",
+    "types-PyYAML",
 ]
 
 [tool.ruff]
@@ -55,6 +56,12 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "B"]
 ignore = ["E501", "E741", "B007", "B904", "B905", "B023", "F821", "F841", "F401", "W291", "W293"]
+
+[tool.mypy]
+# Optional accelerator dependencies ship no stubs; per-module opt-out is standard practice.
+[[tool.mypy.overrides]]
+module = ["triton", "triton.language", "transformer_engine.*", "datasets", "wandb"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["eval"]

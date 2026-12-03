@@ -28,7 +28,7 @@ check:
 	@echo "🔍 Linting..."
 	uv run ruff check .
 
-# Type checking (informational: currently failing, not CI-enforced)
+# Type checking (passes; not yet CI-enforced)
 typecheck:
 	uv run mypy src
 

@@ -85,7 +85,7 @@ make tui
 | `make tui` | `deploy/tui.py` — rich terminal chat |
 | `make test` | `uv run pytest eval/` |
 | `make check` | `uv run ruff check .` — the CI lint gate |
-| `make typecheck` | `uv run mypy src` — informational: currently failing, not CI-enforced |
+| `make typecheck` | `uv run mypy src` — passes; not yet CI-enforced |
 | `make clean` | remove caches |
 
 **Model size presets** (`src/vanilla/config.py` — classmethods):

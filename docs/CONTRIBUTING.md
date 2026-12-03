@@ -67,7 +67,7 @@ Every performance-critical PR must include:
 ```bash
 make test          # full test suite (pytest eval/)
 make check         # lint (ruff — the CI gate)
-make typecheck     # mypy — informational, currently failing; not CI-enforced
+make typecheck     # mypy — passes; not yet CI-enforced
 make bench         # throughput benchmark table
 make profile       # parity + one-step timing → benchmarks/data/minimal_repro.csv
 ```

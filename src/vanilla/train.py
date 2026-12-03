@@ -7,6 +7,7 @@ import os
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any, cast
 
 import torch
 
@@ -138,7 +139,7 @@ def train(model_cfg: GPTConfig, train_cfg: TrainConfig) -> None:
     model = GPT(model_cfg).to(device)
     if train_cfg.compile:
         print("⚡ Compiling model with torch.compile...")
-        model = torch.compile(model)  # noqa
+        model = cast(Any, torch.compile(model))  # OptimizedModule wraps GPT; call sites stay duck-typed
 
     optimizer = configure_optimizer(model, train_cfg)
 

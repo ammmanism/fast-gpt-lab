@@ -57,7 +57,7 @@ class BPETokenizer:
             pair_freqs = self._count_pairs(word_freqs)
             if not pair_freqs:
                 break
-            best_pair = max(pair_freqs, key=pair_freqs.get)
+            best_pair = max(pair_freqs, key=lambda p: pair_freqs[p])
             merged = "".join(best_pair)
 
             # Record the merge
@@ -106,7 +106,7 @@ class BPETokenizer:
     # ── Encode / Decode ───────────────────────────────────────────────────────
 
     def encode(self, text: str) -> list[int]:
-        tokens = []
+        tokens: list[int] = []
         for chunk in re.findall(self.pat, text):
             byte_str = " ".join(self._byte_encoder[b] for b in chunk.encode("utf-8"))
             bpe_tokens = self._bpe(byte_str)
@@ -135,7 +135,8 @@ class BPETokenizer:
                 break
             a, b = bigram
             merged = a + b
-            new_word, i = [], 0
+            new_word: list[str] = []
+            i = 0
             while i < len(word):
                 try:
                     j = word.index(a, i)
@@ -165,23 +166,23 @@ class BPETokenizer:
 
     # ── Serialisation ─────────────────────────────────────────────────────────
 
-    def save(self, path: str) -> None:
-        path = Path(path)
-        path.mkdir(parents=True, exist_ok=True)
-        with open(path / "vocab.json", "w", encoding="utf-8") as f:
+    def save(self, path: str | Path) -> None:
+        p = Path(path)
+        p.mkdir(parents=True, exist_ok=True)
+        with open(p / "vocab.json", "w", encoding="utf-8") as f:
             json.dump(self.vocab, f, ensure_ascii=False, indent=2)
-        with open(path / "merges.json", "w", encoding="utf-8") as f:
+        with open(p / "merges.json", "w", encoding="utf-8") as f:
             serializable = [list(k) + [v] for k, v in self.merges.items()]
             json.dump(serializable, f)
-        print(f"💾 Tokenizer saved to {path}")
+        print(f"💾 Tokenizer saved to {p}")
 
     @classmethod
-    def load(cls, path: str) -> "BPETokenizer":
+    def load(cls, path: str | Path) -> "BPETokenizer":
         tok = cls()
-        path = Path(path)
-        with open(path / "vocab.json", encoding="utf-8") as f:
+        p = Path(path)
+        with open(p / "vocab.json", encoding="utf-8") as f:
             tok.vocab = json.load(f)
-        with open(path / "merges.json") as f:
+        with open(p / "merges.json") as f:
             raw = json.load(f)
             tok.merges = {(r[0], r[1]): r[2] for r in raw}
         return tok
