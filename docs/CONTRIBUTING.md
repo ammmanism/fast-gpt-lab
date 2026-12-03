@@ -18,8 +18,8 @@ pre-commit install
 ## Branch Strategy
 
 ```
-main        ← stable, tagged releases only
-develop     ← integration branch (all PRs target here)
+main        ← PRs land here (CI runs ruff + the eval/ suite on every PR)
+develop     ← integration branch (exists; the enforced gate is on main)
 feat/*      ← new features (e.g. feat/rope-embeddings)
 fix/*       ← bug fixes
 bench/*     ← benchmark improvements
@@ -56,24 +56,28 @@ bench: compare RoPE vs ALiBi on 8k context
 
 Every performance-critical PR must include:
 1. `make bench` output before and after
-2. MFU% delta (must not regress by > 2%)
+2. MFU% delta (report before/after — there is no automated regression gate)
 3. Memory usage table
+4. Any performance number added to docs must be backed by a committed
+   CSV/JSON under `benchmarks/results/` — a number without a committed
+   artifact is deleted on review.
 
 ## Running Tests
 
 ```bash
-make test          # full test suite
-make check         # lint + type check
-make bench         # throughput benchmark
-make profile       # generate Chrome trace
+make test          # full test suite (pytest eval/)
+make check         # lint (ruff — the CI gate)
+make typecheck     # mypy — informational, currently failing; not CI-enforced
+make bench         # throughput benchmark table
+make profile       # parity + one-step timing → benchmarks/data/minimal_repro.csv
 ```
 
 ## Submitting a PR
 
-1. Branch from `develop`
+1. Branch from `develop` or latest `main`
 2. Fill out the PR template completely
 3. Ensure all CI checks pass
-4. Request review from `@codeowners`
+4. Request review from a maintainer
 
 ---
 

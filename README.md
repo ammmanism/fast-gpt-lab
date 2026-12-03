@@ -44,51 +44,49 @@
 
 ### Quick Start
 
-**Requirements**: Python 3.11+, CUDA 12.x, `uv`
+**Requirements**: Python 3.10+ (CI runs 3.12), `uv`. CPU-only works for everything except the Triton kernel paths (those need CUDA).
 
 ```bash
 # 1. Clone and enter
 git clone https://github.com/ammmanism/fast-gpt-lab && cd fast-gpt-lab
 
-# 2. Bootstrap environment (uv — ~10× faster than pip)
-make install
-# Equivalent: uv sync --all-extras
+# 2. Bootstrap environment with uv
+make setup
+# = uv venv && uv sync
 
-# 3. Verify CUDA kernels compile
-make kernel-check
+# 3. Train GPT-2 small (config-driven)
+make train
+# = uv run python -m src.vanilla.train --config configs/gpt2_small.yaml
 
-# 4. Train a micro model (single GPU, ~2min)
-make train-micro
-# Runs: uv run python -m src.vanilla.train --config configs/gpt2_small.yaml --steps 1000
+# 4. Verify forward/backward parity + time one training step
+make profile
+# writes benchmarks/data/minimal_repro.csv
 
-# 5. Run full benchmark suite
+# 5. Throughput benchmark table
 make bench
-# Outputs MFU, throughput, VRAM report to benchmarks/results/
 
-# 6. Launch inference API
+# 6. Serve the inference gateway
 make serve
 # FastAPI + SSE at http://localhost:8000
 
-# 7. Interactive TUI
+# 7. Interactive terminal chat (streams from the gateway)
 make tui
-# rich-based terminal chat interface
 ```
 
 **Makefile targets:**
 
-| Target | Description |
+| Target | What it actually runs |
 |---|---|
-| `make install` | `uv sync` — full env setup |
-| `make train-micro` | Single-GPU smoke test (Micro config) |
-| `make train-small` | Multi-GPU DDP (Small config, 8×A100) |
-| `make train-cluster` | SLURM multi-node submission |
-| `make bench` | Full throughput/MFU/VRAM benchmark sweep |
-| `make kernel-check` | Compile and unit-test all Triton kernels |
-| `make profile` | Chrome trace + memory audit |
-| `make serve` | FastAPI inference gateway |
-| `make tui` | Terminal UI chat |
-| `make test` | Full pytest suite with type checking |
-| `make lint` | ruff + mypy — zero-error CI gate |
+| `make setup` | `uv venv` + `uv sync` — environment bootstrap |
+| `make train` | `src.vanilla.train --config configs/gpt2_small.yaml` |
+| `make bench` | `benchmarks/run_bench.py` — prints a throughput table |
+| `make profile` | `fast_gpt_minimal.py` — parity + one-step timing → `benchmarks/data/minimal_repro.csv` |
+| `make serve` | `uvicorn deploy.api:app` — FastAPI + SSE gateway |
+| `make tui` | `deploy/tui.py` — rich terminal chat |
+| `make test` | `uv run pytest eval/` |
+| `make check` | `uv run ruff check .` — the CI lint gate |
+| `make typecheck` | `uv run mypy src` — informational: currently failing, not CI-enforced |
+| `make clean` | remove caches |
 
 **Model size presets** (`src/vanilla/config.py` — classmethods):
 
@@ -194,21 +192,13 @@ Byte-level BPE trained from scratch — GPT-2 regex pre-tokenisation, then itera
 
 ### Reproducibility
 
-All experiments are fully reproducible:
+Training is config-driven — the YAML is the single source of run parameters (batch, LR schedule, `wandb` on/off):
 
 ```bash
-# Seed control
-make train-micro SEED=42
-
-# Deterministic data sharding (rank-based, hash-stable)
-# Configured in src/vanilla/data_sharder.py
-
-# Checkpoint + resume
-make train-small RESUME=checkpoints/step_10000.pt
-
-# W&B run tracking
-make train-small WANDB_PROJECT=fast-gpt-lab
+make train   # = uv run python -m src.vanilla.train --config configs/gpt2_small.yaml
 ```
+
+Deterministic rank-based data sharding lives in `src/vanilla/data_sharder.py`; checkpoint utilities in `training/checkpoint.py`.
 
 CI enforces ([CI](.github/workflows/ci.yml) · [Performance Regression Check](.github/workflows/bench.yml)): `ruff check .` and the `eval/` test suite (including kernel-parity tests) on every push/PR, plus a CPU smoke of the model forward pass and the BPE roundtrip. No MFU regression gate or `mypy` runs today.
 
