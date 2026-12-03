@@ -47,6 +47,7 @@ dev-dependencies = [
     "httpx2",
     "datasets",
     "types-PyYAML",
+    "Pillow",
 ]
 
 [tool.ruff]

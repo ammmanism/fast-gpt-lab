@@ -2,205 +2,147 @@
 
 # ⚡ fast-gpt-lab
 
-**A production-grade LLM research engine — built from first principles.**
+**A from-first-principles GPT engine — modernized architecture (SwiGLU, optional RoPE, pre-norm),
+hand-written Triton kernels, KV-cached decoding — where every number below traces to a committed CSV/JSON.**
 
-[![Version](https://img.shields.io/badge/release-v1.1.0--alpha-0f172a?style=for-the-badge&labelColor=0f172a&color=6366f1)](https://github.com/ammmanism/fast-gpt-lab/releases)
-[![License](https://img.shields.io/badge/license-MIT-0f172a?style=for-the-badge&labelColor=0f172a&color=f59e0b)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue?style=for-the-badge&labelColor=0f172a)](https://python.org)
-
-<br/>
-
-> *Not a tutorial wrapper. Not a HuggingFace clone. A ground-up LLM engine engineered for researchers who want to understand and control every FLOP.*
-
-<br/>
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square)](https://python.org)
+[![CI](https://github.com/ammmanism/fast-gpt-lab/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/ammmanism/fast-gpt-lab/actions/workflows/ci.yml)
+[![Performance Regression Check](https://github.com/ammmanism/fast-gpt-lab/actions/workflows/bench.yml/badge.svg?style=flat-square)](https://github.com/ammmanism/fast-gpt-lab/actions/workflows/bench.yml)
+[![parity gate <1e-3](https://img.shields.io/badge/parity_gate-%3C1e--3-3FB950?style=flat-square)](fast_gpt_minimal.py)
+[![License: MIT](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-### TL;DR (7 lines)
+<p align="center">
+  <img src="docs/assets/benchmark_hero.png" width="820"
+       alt="Two-panel benchmark summary on a dark background. Left: fused Triton LayerNorm+Residual vs PyTorch eager across token counts M=128..8192 on a log-log plot, with the measured crossover above M=4096 annotated. Right: decode latency bars comparing full re-forward (186.47 ms/token) against KV-cache decode (83.053 ms/token), a 2.25x speedup, with TTFT 127.05 ms. Both panels cite benchmarks/results/colab_tesla_t4_20261203_110033 CSV files, Tesla T4, bf16.">
+</p>
 
-1. **What it is**: Dependency-minimal PyTorch + Triton LLM engine implementing modernized GPT (SwiGLU, optional RoPE, Pre-Norm) and hand-written Triton kernels (SwiGLU, LayerNorm+Residual, RoPE).
-2. **Training, measured on a free Colab T4**: 124M model at **2922.7 tok/s**, **3.36% MFU** (6N·tok/s ÷ 65 TFLOPS fp16 peak), **6.667 GB** peak VRAM — 10 steps, batch 8 × 512 tokens, bf16 autocast, torch 2.14.1+cu130 ([run JSON](benchmarks/results/colab_tesla_t4_20261203_110033.json) · [CSV](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv)). No trained weights or downstream scores are claimed.
-3. **Kernel truth, same run**: fused Triton LN+Residual beats eager only above M≈4096 (0.095 vs 0.141 ms at M=4096; 0.153 vs 0.273 ms at M=8192); dual-GEMM Triton SwiGLU is slower than cuBLAS at every M (307.287 vs 18.878 ms at M=8192). `torch.compile` failed in this runtime (`t_compile_ms = inf`) — [kernel CSV](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv).
-4. **KV cache, same run**: cached decode **83.053 ms/token** vs **186.47 ms/token** without (**2.25× faster**), TTFT **127.05 ms** — [CSV](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv).
-5. **10-minute single-file tour**: Run [`fast_gpt_minimal.py`](fast_gpt_minimal.py) to verify forward/backward numerical parity and time one training step; writes [`benchmarks/data/minimal_repro.csv`](benchmarks/data/minimal_repro.csv).
-6. **No black boxes**: Every component—Byte-level BPE (`src/tokenizer/bpe.py`), Triton kernels (`src/kernels/`), MFU/trace profiler (`profiling/`), and zero-shot evals (`eval/hellaswag.py`, `eval/perplexity.py`)—is written from scratch in pure Python/Triton.
-7. **Reproduce these numbers**: `python benchmarks/colab_bench.py --device cuda` on a Colab T4 writes the JSON + both CSVs into `benchmarks/results/` ([runner](benchmarks/colab_bench.py)).
-
----
-
-### Architecture (diagrams in [`docs/architecture.md`](docs/architecture.md))
-
-- **GPT core**: `src/vanilla/model.py` — SwiGLU, Pre-Norm, weight-tied LM head, optional RoPE
-- **Attention & kernels**: `src/kernels/` — training routes to PyTorch SDPA (FlashAttention backend on CUDA); a standalone Triton FlashAttention **forward** exists for inference/no-grad (its backward raises `NotImplementedError`); fused SwiGLU, LayerNorm+Residual, and RoPE are wired into the model via `use_triton_kernels`
-- **Training**: `src/vanilla/train.py` — AdamW decoupled WD, AMP, gradient accumulation, W&B
-- **Distributed**: `training/` — FSDP/DDP via SLURM/MPI native bootstrap
-- **Evaluation**: `eval/` — HellaSwag, WikiText-103 perplexity
-- **Inference**: `deploy/` — FastAPI + SSE streaming, continuous batching, TUI
-- **Profiling**: `profiling/` — MFU calculator, Chrome trace analyzer, memory auditor
+<p align="center">
+  <img src="docs/assets/demo.gif" width="720"
+       alt="Looping screen capture of a real terminal running the full pytest suite (python -m pytest eval/ -v) — tests stream past one per line and finish with a green banner: exit code 0, 39 passed, 1 skipped, live-captured.">
+</p>
 
 ---
 
-### Quick Start
+### Key Results & Invariants
 
-**Requirements**: Python 3.10+ (CI runs 3.12), `uv`. CPU-only works for everything except the Triton kernel paths (those need CUDA).
+Every row is measured on a **free Colab T4** (torch 2.14.1+cu130, bf16, triton 3.8.0) and committed under
+[`benchmarks/results/`](benchmarks/results/) — run `python scripts/verify_readme_claims.py` to machine-check this table against those files.
+
+| Metric / Invariant | Measured Result | Baseline / Target | Verification Artifact |
+|---|---|---|---|
+| 124M training throughput | **2922.7 tok/s** · 3.36% MFU · 6.667 GB peak VRAM | 65 TFLOPS fp16 peak (vendor T4 spec) | [`colab_tesla_t4_...json`](benchmarks/results/colab_tesla_t4_20261203_110033.json) · [`_train_decode.csv`](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv) |
+| Decode with KV cache wired in | **83.053 ms/token** vs 186.47 ms/token full re-forward (**2.25×**), TTFT 127.05 ms | full-context re-decode baseline | [`_train_decode.csv`](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv) |
+| Fused Triton LN+Residual crossover | Triton wins above **M=4096** (0.095 vs 0.141 ms) and at M=8192 (0.153 vs 0.273 ms) | PyTorch eager `F.layer_norm + residual` | [`_kernels.csv`](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv) |
+| Dual-GEMM Triton SwiGLU | **loses to cuBLAS at every M** (307.287 vs 18.878 ms at M=8192, ~16×) | PyTorch eager (cuBLAS GEMMs) | [`_kernels.csv`](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv) |
+| Numerical parity, fused vs eager kernels | gate: max logit/grad diff **< 1e-3**, script exits non-zero on breach | fused kernels cannot be bit-exact | `uv run python fast_gpt_minimal.py --parity-only` |
+| Test suite | **39 passed, 1 skipped** (Triton-CUDA test skips on CPU) | 0 failures gate | `uv run pytest eval/ -q` · [CI](.github/workflows/ci.yml) |
+
+---
+
+### Architecture
+
+```mermaid
+flowchart LR
+    cfg["configs/gpt2_small.yaml"] --> train["src/vanilla/train.py<br/>AdamW + autocast"]
+    train --> model["src/vanilla/model.py<br/>GPT · SwiGLU · PreNorm<br/>optional RoPE"]
+    subgraph kernels["src/kernels/ — dispatched by use_triton_kernels"]
+        swiglu["swiglu.py — analytic bwd"]
+        ln["fused_layernorm.py"]
+        rope["rotary.py"]
+    end
+    kernels --> model
+    model -->|"attention: F.scaled_dot_product_attention<br/>(Flash backend on CUDA)"| sdpa["training path<br/>(Triton FA fwd = no-grad only,<br/>bwd raises NotImplementedError)"]
+    tui["deploy/tui.py"] --> api["deploy/api.py<br/>FastAPI + SSE"]
+    api -->|"generate()"| model
+    model <-->|"1-token decode steps"| cache["src/vanilla/cache.py<br/>KVCacheStack, one per layer"]
+    bench["benchmarks/colab_bench.py"] --> model
+    bench --> results["benchmarks/results/<br/>*.json + _kernels.csv + _train_decode.csv"]
+```
+
+Crisp high-DPI rendering outside GitHub: [`docs/assets/architecture.png`](docs/assets/architecture.png) (1600×850, regenerated by [`scripts/generate_readme_visuals.py`](scripts/generate_readme_visuals.py)).
+
+---
+
+### Engineering Trade-Offs — Where It Wins *and* Where It Loses
+
+| Decision | Wins | Loses / Boundary |
+|---|---|---|
+| Fused Triton LN+Residual | 0.153 vs 0.273 ms at M=8192 (1.8× faster than eager) | Below M≈4096 it is **slower**: 0.103 vs 0.032 ms at M=128 (3.2× slower) — kernel-launch bound |
+| Dual-GEMM Triton SwiGLU | Readable Triton; no cuBLAS dependency | ~16× slower than cuBLAS at every measured M (307.287 vs 18.878 ms at M=8192) — no tensor-core matmul |
+| `torch.compile` in kernel bench | — | Failed in the T4 runtime (`t_compile_ms = inf` recorded honestly); `bench_triton_vs_inductor.py` now retries default mode and records `compile_mode` |
+| KV-cache decoding | 2.25× (83.053 vs 186.47 ms/token); step cost constant | Inference only (cached K/V are detached); capacity capped at `block_size` (1024) — no paged cache |
+| fp32 weights + bf16 autocast training | Stable convergence, simple AMP story | 3.36% MFU — a 124M model is launch-bound on a 65 TFLOPS T4, not tensor-core bound |
+| Triton FlashAttention forward | Online softmax, O(N) memory, fully readable | Not dispatched by `GPT.forward` (the `use_flash_attn` flag is unused); backward raises |
+
+---
+
+### 60-Second Quickstart & Exact Reproduction
 
 ```bash
-# 1. Clone and enter
 git clone https://github.com/ammmanism/fast-gpt-lab && cd fast-gpt-lab
+make setup          # = uv venv && uv sync  (Python 3.10+; CPU works, Triton paths need CUDA)
 
-# 2. Bootstrap environment with uv
-make setup
-# = uv venv && uv sync
+# 1. Correctness first: fused-vs-eager parity gate (exit non-zero on breach)
+uv run python fast_gpt_minimal.py --parity-only
+# example output (CPU run; values vary by hardware):
+#   [parity] max logit diff = 9.54e-07
+#   [parity] max grad  diff = 1.92e-07
 
-# 3. Train GPT-2 small (config-driven)
-make train
-# = uv run python -m src.vanilla.train --config configs/gpt2_small.yaml
+# 2. Full test suite
+uv run pytest eval/ -q
+#   ....s....  →  39 passed, 1 skipped
 
-# 4. Verify forward/backward parity + time one training step
-make profile
-# writes benchmarks/data/minimal_repro.csv
+# 3. Regenerate the README numbers on a GPU (free Colab T4 works)
+uv run python benchmarks/colab_bench.py --device cuda
+#   writes benchmarks/results/colab_<gpu>_<ts>.json + _kernels.csv + _train_decode.csv
+#   (the committed results were produced by exactly this command on a Colab T4)
 
-# 5. Throughput benchmark table
-make bench
-
-# 6. Serve the inference gateway
-make serve
-# FastAPI + SSE at http://localhost:8000
-
-# 7. Interactive terminal chat (streams from the gateway)
-make tui
+# 4. Serve + chat (untrained weights unless FAST_GPT_CHECKPOINT is set — it says so)
+make serve   # FastAPI + SSE at http://localhost:8000
+make tui     # rich terminal client streaming from the gateway
 ```
 
-**Makefile targets:**
+Other real targets: `make train` (config-driven: `configs/gpt2_small.yaml`), `make bench` (throughput table),
+`make profile` (parity + one-step timing → `benchmarks/data/minimal_repro.csv`), `make check` (ruff — the CI lint gate),
+`make typecheck` (mypy — passes, not yet CI-enforced), `make test`, `make clean`.
+Model presets: `GPTConfig.micro()`, `.gpt2_small()` (124.37M measured), `.gpt2_medium()` / `.large()` / `.xl()`.
 
-| Target | What it actually runs |
-|---|---|
-| `make setup` | `uv venv` + `uv sync` — environment bootstrap |
-| `make train` | `src.vanilla.train --config configs/gpt2_small.yaml` |
-| `make bench` | `benchmarks/run_bench.py` — prints a throughput table |
-| `make profile` | `fast_gpt_minimal.py` — parity + one-step timing → `benchmarks/data/minimal_repro.csv` |
-| `make serve` | `uvicorn deploy.api:app` — FastAPI + SSE gateway |
-| `make tui` | `deploy/tui.py` — rich terminal chat |
-| `make test` | `uv run pytest eval/` |
-| `make check` | `uv run ruff check .` — the CI lint gate |
-| `make typecheck` | `uv run mypy src` — passes; not yet CI-enforced |
-| `make clean` | remove caches |
+CI ([CI](.github/workflows/ci.yml) · [Performance Regression Check](.github/workflows/bench.yml)) enforces `ruff check .`
+plus the `eval/` suite on every push/PR, and a CPU smoke of the model forward + BPE roundtrip. No MFU regression gate runs.
 
-**Model size presets** (`src/vanilla/config.py` — classmethods):
+---
 
-```python
-GPTConfig.micro()       # 2L/2H/64D, ctx 64 — CPU smoke test (what CI runs)
-GPTConfig.gpt2_small()  # 12L/12H/768D — 124M params (124.37M measured in the T4 run)
-GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyond
+### Repository Layout
+
+```text
+fast-gpt-lab/
+├── src/vanilla/     model.py (GPT + KV-cache) · train.py · cache.py · data.py · config.py
+├── src/kernels/     swiglu.py · fused_layernorm.py · rotary.py · flash_attention.py · quantization.py
+├── src/tokenizer/   bpe.py (byte-level BPE from scratch)
+├── eval/            hellaswag.py · perplexity.py · tests/ (39 tests)
+├── benchmarks/      colab_bench.py · bench_triton_vs_inductor.py · results/*.json|csv
+├── deploy/          api.py (FastAPI + SSE) · tui.py · continuous_batching.py
+├── profiling/       mfu.py · chrome_trace.py · flop_calculator.py
+├── training/        ddp.py · fsdp.py · checkpoint.py · cluster_orchestrator.py
+├── docs/            ADR-001..015 (004 gap acknowledged) · CONTRIBUTING.md · assets/
+├── scripts/         generate_readme_visuals.py · record_demo_gif.py · verify_readme_claims.py
+├── fast_gpt_minimal.py   single-file tour: parity gate + one-step timing
+└── configs/gpt2_small.yaml
 ```
 
----
+### Engineering Decisions
 
-### Engineering Whitepaper — Architectural Decision Records
+Fourteen ADRs live in [`docs/`](docs/); the load-bearing ones:
 
-> 14 ADRs live in [`docs/`](docs/) (`ADR-001`–`ADR-015`, with an `ADR-004` numbering gap). Three of them are summarized below and linked to their docs; two smaller decisions (fused LN+residual, weight tying) are recorded inline only.
-
-### ADR-002 · SwiGLU over GELU ([docs](docs/ADR-002-swiglu.md))
-
-**Decision**: Replace standard GELU activation with SwiGLU (`FFN(x) = (xW₁ ⊙ σ(xV)) W₂`).
-
-**Rationale**:
-- PaLM, LLaMA-2/3, Mistral all converge on SwiGLU; Shazeer (2020, "GLU Variants Improve Transformer") reports quality gains at matched parameter count.
-- Gating mechanism creates implicit feature selection; no extra parameters needed vs standard FFN.
-- Fused Triton kernel eliminates two separate memory round-trips (gate + activation no longer split across ops).
-
-**Trade-off**: FFN hidden dim must be adjusted (`4d × 2/3`) to match GELU parameter count. Handled in `config.py`.
-
----
-
-### ADR-001 · SDPA for training; Triton FlashAttention forward as a readable reference ([docs](docs/ADR-001-flash-attention.md))
-
-**Decision**: Training attention routes through `F.scaled_dot_product_attention` (`is_causal=True`), which dispatches to PyTorch's FlashAttention / memory-efficient CUDA backends. A hand-written Triton FlashAttention **forward** (`src/kernels/flash_attention.py`, online softmax, O(N) memory) exists as a standalone no-grad path; its backward is deliberately **not** implemented — `src/kernels/flash_attn_bwd.py` raises `NotImplementedError` rather than returning uninitialized memory.
-
-**Rationale**:
-- SDPA gives correct gradients with zero kernel-maintenance cost.
-- The Triton forward keeps attention non-black-box in this repo: tiling, online softmax, and the log-sum-exp normalisation are all readable Triton.
-- A fake backward would silently corrupt training; failing loudly is the honest failure mode.
-
-**Trade-off**: The Triton forward is not dispatched by `GPT.forward` (the `use_flash_attn` config flag is currently unused) — call `flash_attention()` explicitly for the no-grad path. A fused backward is future work.
-
----
-
-### ADR-010 · Multi-node bootstrap via SLURM/MPI env detection ([docs](docs/ADR-010-multi-node.md))
-
-**Decision**: `cluster_orchestrator.py` reads `SLURM_*` and `OMPI_*` env vars directly for rank/world_size bootstrap.
-
-**Rationale**:
-- `torchrun` introduces a rendezvous daemon — a single point of failure at 100+ node scale.
-- Direct SLURM integration allows scheduler-native fault recovery (job step restart vs full job restart).
-- Removes the `torchrun` TCP-store rendezvous from the critical path.
-
-**Trade-off**: Requires explicit `srun` invocation in SLURM scripts.
-
----
-
-### Inline decision · Fused LayerNorm + Residual Add
-
-**Decision**: Single Triton kernel combining `y = LayerNorm(x) + residual` rather than two sequential ops.
-
-**Rationale**:
-- Standard PyTorch: 2 memory reads (x, residual), 2 memory writes, 2 kernel launches, 2 SM occupancy windows.
-- Fused kernel: 1 read of input, 1 write of output, 1 kernel launch — halves memory bandwidth for this op.
-- In a 12-layer model this op fires 24× per forward pass. Whether fusion wins is shape-dependent: on the T4 run it beat eager only above M≈4096 ([kernel CSV](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv)).
-
-**Trade-off**: Harder to profile individually. Chrome trace instrumentation (`chrome_trace_analyzer.py`) compensates.
-
----
-
-### Inline decision · Weight-Tied LM Head
-
-**Decision**: LM head shares weight matrix with token embedding layer.
-
-**Rationale**:
-- Saves `vocab_size × d_model` parameters (≈25M params for vocab=50k, d=512) — pure memory reduction.
-- Press & Wolf (2016) show no performance degradation; widely adopted in GPT-2, LLaMA, etc.
-- Reduces checkpoint size proportionally, benefiting atomic checkpoint writes.
-
-**Trade-off**: Gradient flows through embedding from two sources. Handled correctly by PyTorch autograd — no action needed.
-
----
-
-*The remaining decisions are documented in [`docs/`](docs/): ADR-006 KV cache · ADR-007 quantization · ADR-008 telemetry · ADR-009 streaming datasets · ADR-011 MFU tracking · ADR-012 trace visualization · ADR-013 tensor-core alignment · ADR-014 benchmarking standards · ADR-015 FastAPI streaming.*
-
----
-
-### Theoretical Foundations
-
-Key mathematical results underpinning the implementation:
-
-**Attention Memory Complexity** ([`src/kernels/flash_attention.py`](src/kernels/flash_attention.py)):
-Standard attention materializes the full `n × n` attention matrix — `O(n²)` memory. The Triton forward computes attention in tiles with online softmax, never materializing the full matrix — an `O(n)` HBM footprint, numerically equivalent up to floating-point rounding.
-
-**MFU Normalization** (`profiling/flop_calculator.py`):
-Following Hoffmann et al. (Chinchilla), MFU is computed as:
-```
-MFU = (6 × N × tokens_per_second) / peak_hardware_TFLOPS
-```
-where `6N` accounts for both forward and backward pass FLOPs. This provides a hardware-agnostic efficiency metric comparable across GPU generations.
-
-**BPE Compression** ([`src/tokenizer/bpe.py`](src/tokenizer/bpe.py)):
-Byte-level BPE trained from scratch — GPT-2 regex pre-tokenisation, then iterative most-frequent-pair merges (`O(N·V)` for N = corpus size, V = vocab size, per the module docstring); `encode` applies learned merges in priority order with a per-chunk cache.
-
----
-
-### Reproducibility
-
-Training is config-driven — the YAML is the single source of run parameters (batch, LR schedule, `wandb` on/off):
-
-```bash
-make train   # = uv run python -m src.vanilla.train --config configs/gpt2_small.yaml
-```
-
-Deterministic rank-based data sharding lives in `src/vanilla/data_sharder.py`; checkpoint utilities in `training/checkpoint.py`.
-
-CI enforces ([CI](.github/workflows/ci.yml) · [Performance Regression Check](.github/workflows/bench.yml)): `ruff check .` and the `eval/` test suite (including kernel-parity tests) on every push/PR, plus a CPU smoke of the model forward pass and the BPE roundtrip. No MFU regression gate or `mypy` runs today.
+- **ADR-001 — attention**: SDPA for training; the Triton FlashAttention **forward** is a readable no-grad reference (backward raises `NotImplementedError`) — [`docs/ADR-001-flash-attention.md`](docs/ADR-001-flash-attention.md)
+- **ADR-002 — SwiGLU over GELU** at matched parameter count — [`docs/ADR-002-swiglu.md`](docs/ADR-002-swiglu.md)
+- **ADR-006 — KV caching**, with the measured 2.25× cited from the committed CSV — [`docs/ADR-006-kv-cache.md`](docs/ADR-006-kv-cache.md)
+- **ADR-010 — multi-node bootstrap** via `SLURM_*`/`OMPI_*` env detection — [`docs/ADR-010-multi-node.md`](docs/ADR-010-multi-node.md)
+- Inline decisions (documented in commit history): fused LN+Residual kernel — wins only above M≈4096; weight-tied LM head (Press & Wolf, 2016).
 
 ---
 
@@ -208,24 +150,16 @@ CI enforces ([CI](.github/workflows/ci.yml) · [Performance Regression Check](.g
 
 ```bibtex
 @software{fast-gpt-lab,
-  title   = {fast-gpt-lab: A Production-Grade LLM Research Engine},
+  title   = {fast-gpt-lab: A from-first-principles GPT engine with measured kernels and KV-cached serving},
   url     = {https://github.com/ammmanism/fast-gpt-lab},
   note    = {MIT licensed}
 }
 ```
 
----
-
-### License
-
-MIT — see [LICENSE](LICENSE). Use it, fork it, ship it.
-
----
+MIT — see [LICENSE](LICENSE).
 
 <div align="center">
 
-**Built with engineering discipline. Documented with mathematical rigor. Optimized for hardware truth.**
-
-*If this project helped your research or saved you GPU hours, leave a ⭐*
+*Every number above is committed. Run `python scripts/verify_readme_claims.py` and check for yourself.*
 
 </div>
