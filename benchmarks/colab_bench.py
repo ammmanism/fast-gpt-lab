@@ -183,6 +183,9 @@ def main() -> None:
     args = p.parse_args()
 
     device = torch.device(args.device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("No CUDA device: this runtime has no GPU. In Colab: Runtime > Change runtime type > "
+                         "T4 GPU, then re-run the clone cell (changing runtime restarts the VM and wipes /content).")
     if args.dtype == "auto":
         dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) \
             if device.type == "cuda" else torch.float32
