@@ -229,9 +229,11 @@ def main() -> None:
     m = train.get("params_m", "?")
     metrics = [{"bench": "train", "setting": f"{m}M", "metric": k, "value": train.get(k), "unit": u}
                for k, u in (("tok_per_s", "tok/s"), ("mfu_pct", "%"), ("peak_vram_gb", "GB"))]
-    metrics += [{"bench": "decode", "setting": s, "metric": k, "value": decode.get(k), "unit": u}
-                for s, k, u in (("kv_cache", "ttft_ms", "ms"), ("kv_cache", "ms_per_token", "ms"),
-                                ("no_cache", "ms_per_token", "ms"), ("kv_cache", "speedup_x", "x"))]
+    metrics += [{"bench": "decode", "setting": s, "metric": k, "value": decode.get(src), "unit": u}
+                for s, k, src, u in (("kv_cache", "ttft_ms", "ttft_ms", "ms"),
+                                     ("kv_cache", "ms_per_token", "ms_per_token_cached", "ms"),
+                                     ("no_cache", "ms_per_token", "ms_per_token_no_cache", "ms"),
+                                     ("kv_cache", "speedup_x", "cached_speedup_x", "x"))]
     with open(base + "_train_decode.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["bench", "setting", "metric", "value", "unit"])
         writer.writeheader()

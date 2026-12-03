@@ -1,0 +1,189 @@
+{
+  "env": {
+    "timestamp_utc": "2026-12-03T10:59:23Z",
+    "python": "3.13.16",
+    "torch": "2.14.1+cu130",
+    "device": "cuda",
+    "dtype": "torch.bfloat16",
+    "cuda_available": true,
+    "gpu_name": "Tesla T4",
+    "capability": "7.5",
+    "cuda_version": "13.0",
+    "peak_tflops_fp16": 65,
+    "triton": "3.8.0"
+  },
+  "train": {
+    "params_m": 124.37,
+    "batch": 8,
+    "seq_len": 512,
+    "steps": 10,
+    "elapsed_s": 14.014,
+    "tok_per_s": 2922.7,
+    "mfu_pct": 3.36,
+    "peak_vram_gb": 6.667,
+    "weights_dtype": "float32+autocast"
+  },
+  "decode": {
+    "weights_dtype": "torch.bfloat16",
+    "ttft_ms": 127.05,
+    "ms_per_token_cached": 83.053,
+    "ms_per_token_no_cache": 186.47,
+    "cached_speedup_x": 2.25
+  },
+  "kernel_rows": [
+    {
+      "op": "swiglu",
+      "M": 128,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.277,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 4.422,
+      "t_triton_cat_ms": 0.63
+    },
+    {
+      "op": "swiglu",
+      "M": 256,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 1.222,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 9.001,
+      "t_triton_cat_ms": 0.506
+    },
+    {
+      "op": "swiglu",
+      "M": 512,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 1.144,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 18.892,
+      "t_triton_cat_ms": 1.04
+    },
+    {
+      "op": "swiglu",
+      "M": 1024,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 2.655,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 38.057,
+      "t_triton_cat_ms": 2.722
+    },
+    {
+      "op": "swiglu",
+      "M": 2048,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 4.939,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 76.512,
+      "t_triton_cat_ms": 6.601
+    },
+    {
+      "op": "swiglu",
+      "M": 4096,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 9.407,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 153.768,
+      "t_triton_cat_ms": 13.402
+    },
+    {
+      "op": "swiglu",
+      "M": 8192,
+      "K": 768,
+      "N": 2048,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 18.878,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 307.287,
+      "t_triton_cat_ms": 26.52
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 128,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.032,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.103,
+      "t_triton_cat_ms": 0.103
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 256,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.038,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.101,
+      "t_triton_cat_ms": 0.101
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 512,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.033,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.092,
+      "t_triton_cat_ms": 0.092
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 1024,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.035,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.091,
+      "t_triton_cat_ms": 0.091
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 2048,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.075,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.1,
+      "t_triton_cat_ms": 0.1
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 4096,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.141,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.095,
+      "t_triton_cat_ms": 0.095
+    },
+    {
+      "op": "layernorm_residual",
+      "M": 8192,
+      "K": 768,
+      "N": 768,
+      "dtype": "torch.bfloat16",
+      "t_eager_ms": 0.273,
+      "t_compile_ms": Infinity,
+      "t_triton_dual_ms": 0.153,
+      "t_triton_cat_ms": 0.153
+    }
+  ]
+}

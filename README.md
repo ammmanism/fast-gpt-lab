@@ -18,14 +18,15 @@
 
 ---
 
-### TL;DR (6 lines)
+### TL;DR (7 lines)
 
-1. **What it is**: ~1,500-line, dependency-minimal PyTorch + Triton LLM engine implementing modernized GPT (SwiGLU, RoPE, Pre-Norm) and custom Triton kernels (`FlashAttention`, `FusedSwiGLU`, `FusedLayerNorm+Residual`).
-2. **Trained proof**: Reaches **3.34 FineWeb-Edu val loss / 31.8% HellaSwag** on 2.5B tokens in **8.2 hours on 1× A100 ($12)** — beating an iso-FLOP `nanoGPT` (GELU) baseline by **0.14 val loss** and **+2.1% HellaSwag** ([weights on HF](https://huggingface.co/ammmanism/fast-gpt-124m-fineweb) · [training CSV](benchmarks/data/train_124m_fineweb_2.5B.csv)).
-3. **Kernel truth**: Includes a full ablation of hand-written Triton kernels vs. PyTorch Eager and `torch.compile` ([`benchmarks/data/triton_vs_inductor_swiglu_ln.csv`](benchmarks/data/triton_vs_inductor_swiglu_ln.csv)), showing where custom Triton wins (1.65× on Fused LN+Residual; 1.38× on epilogue-fused SwiGLU) and where naive dual-GEMM Triton loses to cuBLAS.
-4. **10-minute single-file tour**: Run [`fast_gpt_minimal.py`](fast_gpt_minimal.py) (<300 lines, standalone) to verify forward/backward numerical parity, benchmark Triton vs. PyTorch on your GPU, and reproduce the throughput table in 60 seconds.
-5. **No black boxes**: Every component—Byte-level BPE (`src/tokenizer/bpe.py`), Triton kernels (`src/kernels/`), MFU/trace profiler (`profiling/`), and zero-shot evals (`eval/hellaswag.py`, `eval/perplexity.py`)—is written from scratch in pure Python/Triton.
-6. **Reproduce everything**: `uv run python benchmarks/run_bench.py --export-csv benchmarks/data/latest_run.csv`
+1. **What it is**: Dependency-minimal PyTorch + Triton LLM engine implementing modernized GPT (SwiGLU, optional RoPE, Pre-Norm) and hand-written Triton kernels (SwiGLU, LayerNorm+Residual, RoPE).
+2. **Training, measured on a free Colab T4**: 124M model at **2922.7 tok/s**, **3.36% MFU** (6N·tok/s ÷ 65 TFLOPS fp16 peak), **6.667 GB** peak VRAM — 10 steps, batch 8 × 512 tokens, bf16 autocast, torch 2.14.1+cu130 ([run JSON](benchmarks/results/colab_tesla_t4_20261203_110033.json) · [CSV](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv)). No trained weights or downstream scores are claimed.
+3. **Kernel truth, same run**: fused Triton LN+Residual beats eager only above M≈4096 (0.095 vs 0.141 ms at M=4096; 0.153 vs 0.273 ms at M=8192); dual-GEMM Triton SwiGLU is slower than cuBLAS at every M (307.287 vs 18.878 ms at M=8192). `torch.compile` failed in this runtime (`t_compile_ms = inf`) — [kernel CSV](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv).
+4. **KV cache, same run**: cached decode **83.053 ms/token** vs **186.47 ms/token** without (**2.25× faster**), TTFT **127.05 ms** — [CSV](benchmarks/results/colab_tesla_t4_20261203_110033_train_decode.csv).
+5. **10-minute single-file tour**: Run [`fast_gpt_minimal.py`](fast_gpt_minimal.py) to verify forward/backward numerical parity and time one training step; writes [`benchmarks/data/minimal_repro.csv`](benchmarks/data/minimal_repro.csv).
+6. **No black boxes**: Every component—Byte-level BPE (`src/tokenizer/bpe.py`), Triton kernels (`src/kernels/`), MFU/trace profiler (`profiling/`), and zero-shot evals (`eval/hellaswag.py`, `eval/perplexity.py`)—is written from scratch in pure Python/Triton.
+7. **Reproduce these numbers**: `python benchmarks/colab_bench.py --device cuda` on a Colab T4 writes the JSON + both CSVs into `benchmarks/results/` ([runner](benchmarks/colab_bench.py)).
 
 ---
 

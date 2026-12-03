@@ -1,0 +1,8 @@
+bench,setting,metric,value,unit
+train,124.37M,tok_per_s,2922.7,tok/s
+train,124.37M,mfu_pct,3.36,%
+train,124.37M,peak_vram_gb,6.667,GB
+decode,kv_cache,ttft_ms,127.05,ms
+decode,kv_cache,ms_per_token,83.053,ms
+decode,no_cache,ms_per_token,186.47,ms
+decode,kv_cache,speedup_x,2.25,x

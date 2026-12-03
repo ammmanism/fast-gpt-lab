@@ -1,0 +1,15 @@
+K,M,N,dtype,op,t_compile_ms,t_eager_ms,t_triton_cat_ms,t_triton_dual_ms
+768,128,2048,torch.bfloat16,swiglu,inf,0.277,0.63,4.422
+768,256,2048,torch.bfloat16,swiglu,inf,1.222,0.506,9.001
+768,512,2048,torch.bfloat16,swiglu,inf,1.144,1.04,18.892
+768,1024,2048,torch.bfloat16,swiglu,inf,2.655,2.722,38.057
+768,2048,2048,torch.bfloat16,swiglu,inf,4.939,6.601,76.512
+768,4096,2048,torch.bfloat16,swiglu,inf,9.407,13.402,153.768
+768,8192,2048,torch.bfloat16,swiglu,inf,18.878,26.52,307.287
+768,128,768,torch.bfloat16,layernorm_residual,inf,0.032,0.103,0.103
+768,256,768,torch.bfloat16,layernorm_residual,inf,0.038,0.101,0.101
+768,512,768,torch.bfloat16,layernorm_residual,inf,0.033,0.092,0.092
+768,1024,768,torch.bfloat16,layernorm_residual,inf,0.035,0.091,0.091
+768,2048,768,torch.bfloat16,layernorm_residual,inf,0.075,0.1,0.1
+768,4096,768,torch.bfloat16,layernorm_residual,inf,0.141,0.095,0.095
+768,8192,768,torch.bfloat16,layernorm_residual,inf,0.273,0.153,0.153
