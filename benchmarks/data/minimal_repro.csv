@@ -1,0 +1,2 @@
+device,params_m,batch,seq_len,steps,tok_per_sec,peak_vram_gb,mfu_pct
+cpu,3.54,4,128,5,1251.1,0.0,0.0
