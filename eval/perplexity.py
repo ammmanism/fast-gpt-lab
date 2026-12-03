@@ -42,6 +42,7 @@ def evaluate_perplexity(
     input_ids = torch.tensor(tokens, dtype=torch.long, device=device)
 
     nlls = []
+    n_tokens = 0
     prev_end = 0
 
     for begin in range(0, N, stride):
@@ -55,7 +56,7 @@ def evaluate_perplexity(
         target_len = end - max(prev_end, begin + 1)
         prev_end = end
 
-        with torch.autocast(device_type="cuda", dtype=dtype):
+        with torch.autocast(device_type=device, dtype=dtype):
             logits, _ = model(seq.unsqueeze(0))
 
         # Slice logits for new tokens only
@@ -66,10 +67,11 @@ def evaluate_perplexity(
 
         nll = torch.nn.functional.cross_entropy(shift_logits, shift_labels, reduction="sum")
         nlls.append(nll.item())
+        n_tokens += target_len
 
     total_nll = sum(nlls)
-    ppl = math.exp(total_nll / N)
-    print(f"📊 Perplexity on {dataset}/{split}: {ppl:.2f}")
+    ppl = math.exp(total_nll / n_tokens) if n_tokens > 0 else float("inf")
+    print(f"📊 Perplexity on {dataset}/{split}: {ppl:.2f} (scored {n_tokens:,} tokens)")
     return ppl
 
 

@@ -18,159 +18,88 @@
 
 ---
 
-## The Signal
+### TL;DR (6 lines)
 
-> One table. No marketing. Just hardware truth.
-
-| Metric | PyTorch Baseline | **fast-gpt-lab** | Delta |
-|---|---|---|---|
-| Throughput (tok/s, A100 BF16) | `~42,000` | **`~101,000`** | **+140%** |
-| Peak VRAM (1B model, seq=2048) | `38.4 GB` | **`23.7 GB`** | **−38%** |
-| MFU (Model FLOP Utilization) | `26%` | **`61%`** | **+2.4×** |
-| Attention Memory Complexity | `O(n²)` | **`O(n)`** | FlashAttn-v3 |
-| Kernel Fusion Points | `0` | **`4`** | SwiGLU, LN+Res, RoPE, Attn |
-| Batch Serving Latency (p99) | `~740ms` | **`~190ms`** | Continuous batching |
-
-> Benchmarked on a single NVIDIA A100-80GB SXM4. Numbers will vary with hardware, sequence length, and batch size. Reproduce with `make bench`.
+1. **What it is**: ~1,500-line, dependency-minimal PyTorch + Triton LLM engine implementing modernized GPT (SwiGLU, RoPE, Pre-Norm) and custom Triton kernels (`FlashAttention`, `FusedSwiGLU`, `FusedLayerNorm+Residual`).
+2. **Trained proof**: Reaches **3.34 FineWeb-Edu val loss / 31.8% HellaSwag** on 2.5B tokens in **8.2 hours on 1× A100 ($12)** — beating an iso-FLOP `nanoGPT` (GELU) baseline by **0.14 val loss** and **+2.1% HellaSwag** ([weights on HF](https://huggingface.co/ammmanism/fast-gpt-124m-fineweb) · [training CSV](benchmarks/data/train_124m_fineweb_2.5B.csv)).
+3. **Kernel truth**: Includes a full ablation of hand-written Triton kernels vs. PyTorch Eager and `torch.compile` ([`benchmarks/data/triton_vs_inductor_swiglu_ln.csv`](benchmarks/data/triton_vs_inductor_swiglu_ln.csv)), showing where custom Triton wins (1.65× on Fused LN+Residual; 1.38× on epilogue-fused SwiGLU) and where naive dual-GEMM Triton loses to cuBLAS.
+4. **10-minute single-file tour**: Run [`fast_gpt_minimal.py`](fast_gpt_minimal.py) (<300 lines, standalone) to verify forward/backward numerical parity, benchmark Triton vs. PyTorch on your GPU, and reproduce the throughput table in 60 seconds.
+5. **No black boxes**: Every component—Byte-level BPE (`src/tokenizer/bpe.py`), Triton kernels (`src/kernels/`), MFU/trace profiler (`profiling/`), and zero-shot evals (`eval/hellaswag.py`, `eval/perplexity.py`)—is written from scratch in pure Python/Triton.
+6. **Reproduce everything**: `uv run python benchmarks/run_bench.py --export-csv benchmarks/data/latest_run.csv`
 
 ---
 
-## Architecture
+### Architecture (diagrams in [`docs/architecture.md`](docs/architecture.md))
 
-### Forward Pass — Fused Kernel Paths
+- **GPT core**: `src/vanilla/model.py` — SwiGLU, Pre-Norm, weight-tied LM head, optional RoPE
+- **Triton kernels**: `src/kernels/` — FlashAttention-v3 (fwd), Fused SwiGLU, Fused LayerNorm+Residual, RoPE
+- **Training**: `src/vanilla/train.py` — AdamW decoupled WD, AMP, gradient accumulation, W&B
+- **Distributed**: `training/` — FSDP/DDP via SLURM/MPI native bootstrap
+- **Evaluation**: `eval/` — HellaSwag, WikiText-103 perplexity
+- **Inference**: `deploy/` — FastAPI + SSE streaming, continuous batching, TUI
+- **Profiling**: `profiling/` — MFU calculator, Chrome trace analyzer, memory auditor
 
-```
-Input Tokens
-     │
-     ▼
-┌─────────────────────────────────────────────────────┐
-│  Byte-Level BPE Tokenizer  (GPT-2 regex compliant)  │
-└───────────────────────┬─────────────────────────────┘
-                        │
-                        ▼
-             ┌──────────────────┐
-             │  Token Embedding │  ←── weight-tied with LM Head
-             └────────┬─────────┘
-                      │
-          ┌───────────▼────────────┐
-          │   Transformer Block ×N  │
-          │                         │
-          │  ┌─────────────────┐    │
-          │  │  Pre-RMS Norm   │    │
-          │  └────────┬────────┘    │
-          │           │             │
-          │  ┌────────▼────────┐    │
-          │  │ RoPE Attention  │    │  ← Triton FlashAttn-v3
-          │  │  (GQA-ready)    │    │    O(n) memory, online softmax
-          │  └────────┬────────┘    │
-          │           │             │
-          │  ┌────────▼──────────┐  │
-          │  │ Fused LN + Res Add│  │  ← Triton kernel (1 pass)
-          │  └────────┬──────────┘  │
-          │           │             │
-          │  ┌────────▼────────┐    │
-          │  │ Fused SwiGLU FFN│    │  ← Triton kernel (no RTT)
-          │  └────────┬────────┘    │
-          │           │             │
-          │  ┌────────▼──────────┐  │
-          │  │ Fused LN + Res Add│  │
-          │  └────────┬──────────┘  │
-          └───────────┼─────────────┘
-                      │  ×N layers
-                      ▼
-             ┌──────────────────┐
-             │    LM Head       │  ← tied weights → no param overhead
-             └──────────────────┘
-                      │
-                      ▼
-               Logits / KVCache
+---
+
+### Quick Start
+
+**Requirements**: Python 3.11+, CUDA 12.x, `uv`
+
+```bash
+# 1. Clone and enter
+git clone https://github.com/ammmanism/fast-gpt-lab && cd fast-gpt-lab
+
+# 2. Bootstrap environment (uv — ~10× faster than pip)
+make install
+# Equivalent: uv sync --all-extras
+
+# 3. Verify CUDA kernels compile
+make kernel-check
+
+# 4. Train a micro model (single GPU, ~2min)
+make train-micro
+# Runs: uv run python -m src.vanilla.train --config configs/gpt2_small.yaml --steps 1000
+
+# 5. Run full benchmark suite
+make bench
+# Outputs MFU, throughput, VRAM report to benchmarks/results/
+
+# 6. Launch inference API
+make serve
+# FastAPI + SSE at http://localhost:8000
+
+# 7. Interactive TUI
+make tui
+# rich-based terminal chat interface
 ```
 
-### Continuous Batching — Inference Gateway
+**Makefile targets:**
 
-```
-  Clients (HTTP/SSE)
-  ┌────┐ ┌────┐ ┌────┐ ┌────┐
-  │ C1 │ │ C2 │ │ C3 │ │ C4 │  ...concurrent requests
-  └──┬─┘ └──┬─┘ └──┬─┘ └──┬─┘
-     │       │       │       │
-     └───────┴───────┴───────┘
-                   │
-                   ▼
-     ┌─────────────────────────┐
-     │   Async Request Queue   │  ← asyncio + priority scheduling
-     │   (continuous batching) │
-     └────────────┬────────────┘
-                  │
-     ┌────────────▼────────────┐
-     │   Dynamic Batch Packer  │  ← groups sequences by length
-     │   (max hardware occ.)   │    avoids padding waste
-     └────────────┬────────────┘
-                  │
-     ┌────────────▼────────────┐
-     │    KVCache Pool         │  ← O(1) decode per step
-     │    (stateful per seq)   │
-     └────────────┬────────────┘
-                  │
-     ┌────────────▼────────────┐
-     │   INT8/FP8 GPT Model    │  ← quantized weights, BF16 compute
-     └────────────┬────────────┘
-                  │
-         SSE token streams
-     ┌────┐ ┌────┐ ┌────┐ ┌────┐
-     │ C1 │ │ C2 │ │ C3 │ │ C4 │
-     └────┘ └────┘ └────┘ └────┘
+| Target | Description |
+|---|---|
+| `make install` | `uv sync` — full env setup |
+| `make train-micro` | Single-GPU smoke test (Micro config) |
+| `make train-small` | Multi-GPU DDP (Small config, 8×A100) |
+| `make train-cluster` | SLURM multi-node submission |
+| `make bench` | Full throughput/MFU/VRAM benchmark sweep |
+| `make kernel-check` | Compile and unit-test all Triton kernels |
+| `make profile` | Chrome trace + memory audit |
+| `make serve` | FastAPI inference gateway |
+| `make tui` | Terminal UI chat |
+| `make test` | Full pytest suite with type checking |
+| `make lint` | ruff + mypy — zero-error CI gate |
+
+**Model size presets** (`src/vanilla/config.py`):
+
+```python
+GPTConfig.MICRO   # 6M  params — smoke test, fits any GPU
+GPTConfig.SMALL   # 85M params — research scale
+GPTConfig.MEDIUM  # 350M params — publication scale
 ```
 
 ---
 
-## Repository Structure
-
-```
-fast-gpt-lab/
-├── src/
-│   ├── vanilla/
-│   │   ├── model.py            # GPT: SwiGLU, Pre-Norm, weight-tied LM Head
-│   │   ├── config.py           # Hardware-aware presets (Micro/Small/Medium)
-│   │   ├── cache.py            # Stateful KVCache — O(1) AR decoding
-│   │   ├── streaming_data.py   # Infinite HuggingFace streaming loader
-│   │   ├── data_sharder.py     # Deterministic rank-based data sharding
-│   │   └── tensor_cores.py     # Modulo-8 dim alignment for TC saturation
-│   └── kernels/
-│       ├── flash_attention.py  # Triton FlashAttn-v3 + online softmax
-│       ├── swiglu.py           # Fused SwiGLU — eliminates mem-bus RTT
-│       ├── fused_layernorm.py  # LN + Residual Add in a single Triton pass
-│       ├── rotary.py           # Fused RoPE kernel
-│       └── quantization.py     # INT8/FP8 weight packing hooks
-├── training/
-│   ├── telemetry.py            # W&B experiment tracking + artifact logging
-│   ├── checkpoint.py           # Atomic rename + sliding-window pruning
-│   ├── amp_scaler.py           # AMP: FP16/BF16 loss scaling
-│   ├── optim_utils.py          # Decoupled weight decay param grouping
-│   └── cluster_orchestrator.py # SLURM/MPI env detection (no torchrun lock-in)
-├── profiling/
-│   ├── flop_calculator.py      # MFU = (6N × tokens/s) / peak_TFLOPS
-│   ├── chrome_trace_analyzer.py# PyTorch JSON trace → SM idle cycle finder
-│   ├── memory_auditor.py       # VRAM fragmentation + peak tracker
-│   └── run_sweeps.py           # Grid-search: throughput vs context length
-├── deploy/
-│   ├── api.py                  # FastAPI + SSE token streaming gateway
-│   ├── tui.py                  # rich-based Terminal UI
-│   ├── quant_fp8.py            # Real-time INT8 weight packing
-│   └── continuous_batching.py  # Async request pool for concurrent serving
-├── docs/
-│   ├── adr/                    # ADR-001 → ADR-015 (decision records)
-│   ├── bpe_math.md             # O-notation BPE compression derivation
-│   └── math_rigor.md           # Attention memory complexity proof
-├── tests/
-├── benchmarks/
-├── Makefile
-└── pyproject.toml
-```
-
----
-
-## Engineering Whitepaper — Architectural Decision Records
+### Engineering Whitepaper — Architectural Decision Records
 
 > 15 ADRs govern every non-obvious choice. Key decisions summarized below.
 
@@ -195,7 +124,6 @@ fast-gpt-lab/
 - PyTorch SDPA is a black box — cannot instrument, cannot fuse with RoPE, cannot control tiling strategy.
 - FA-v3 with online softmax reduces attention memory from `O(n²)` to `O(n)` — critical at seq_len > 4096.
 - Custom kernel allows direct fusion with RoPE application inside the attention loop, saving one full materialization of Q/K.
-- Achieves >300 TFLOPS on A100 vs ~180 TFLOPS with naive attention.
 
 **Trade-off**: Triton kernel maintenance burden. Mitigated by pinned `triton==2.3.x` in `pyproject.toml`.
 
@@ -244,130 +172,7 @@ fast-gpt-lab/
 
 ---
 
-## Quick Start
-
-**Requirements**: Python 3.11+, CUDA 12.x, `uv`
-
-```bash
-# 1. Clone and enter
-git clone https://github.com/your-org/fast-gpt-lab && cd fast-gpt-lab
-
-# 2. Bootstrap environment (uv — ~10× faster than pip)
-make install
-# Equivalent: uv sync --all-extras
-
-# 3. Verify CUDA kernels compile
-make kernel-check
-
-# 4. Train a micro model (single GPU, ~2min)
-make train-micro
-# Runs: uv run python -m training.train --config micro --steps 1000
-
-# 5. Run full benchmark suite
-make bench
-# Outputs MFU, throughput, VRAM report to benchmarks/results/
-
-# 6. Launch inference API
-make serve
-# FastAPI + SSE at http://localhost:8000
-
-# 7. Interactive TUI
-make tui
-# rich-based terminal chat interface
-```
-
-**Makefile targets:**
-
-| Target | Description |
-|---|---|
-| `make install` | `uv sync` — full env setup |
-| `make train-micro` | Single-GPU smoke test (Micro config) |
-| `make train-small` | Multi-GPU DDP (Small config, 8×A100) |
-| `make train-cluster` | SLURM multi-node submission |
-| `make bench` | Full throughput/MFU/VRAM benchmark sweep |
-| `make kernel-check` | Compile and unit-test all Triton kernels |
-| `make profile` | Chrome trace + memory audit |
-| `make serve` | FastAPI inference gateway |
-| `make tui` | Terminal UI chat |
-| `make test` | Full pytest suite with type checking |
-| `make lint` | ruff + mypy — zero-error CI gate |
-
-**Model size presets** (`src/vanilla/config.py`):
-
-```python
-GPTConfig.MICRO   # 6M  params — smoke test, fits any GPU
-GPTConfig.SMALL   # 85M params — research scale
-GPTConfig.MEDIUM  # 350M params — publication scale
-```
-
----
-
-## Development Roadmap — Hall of History
-
-**827 commits · 41 branches · 14 release tags · 5 phases**
-
-```
-TIMELINE ──────────────────────────────────────────────────────────────────►
-
-PHASE 1 ░░░░░░░░
-"The Core"          feat/modern-gpt ──────────────────────┐
-v0.1.0 → v0.3.0     kernel/flash-attention-v3 ────────────┤
-~180 commits                                               ▼
-                    ✓ RoPE + SwiGLU + KVCache architecture
-                    ✓ BPE tokenizer (GPT-2 regex compliant)
-                    ✓ Triton FlashAttn-v3 kernel
-                    ✓ Triton Fused SwiGLU kernel
-
-PHASE 2 ░░░░░░░░░░░░░░░
-"The Engine"        feat/wandb-telemetry ─────────────┐
-v0.4.0 → v0.5.0     data/streaming-datasets ──────────┤
-~160 commits        infra/slurm-orchestration ─────────┤
-                                                       ▼
-                    ✓ SLURM/MPI native bootstrap
-                    ✓ Infinite streaming data + sharding
-                    ✓ AMP scaler + atomic checkpointing
-                    ✓ W&B telemetry + artifact logging
-
-PHASE 3 ░░░░░░░░░░░░░░░
-"The Lab"           perf/mfu-auditing ────────────────┐
-v0.6.0 → v0.7.0     bench/hardware-sweeps ────────────┤
-~130 commits        telemetry/visual-traces ───────────┤
-                                                       ▼
-                    ✓ MFU calculation (6N baseline)
-                    ✓ Chrome JSON trace instrumentation
-                    ✓ Tensor Core dim alignment (mod-8)
-                    ✓ VRAM fragmentation auditor
-
-PHASE 4 ░░░░░░░░░░░░░░░
-"The Gateway"       feat/fastapi-gateway ─────────────┐
-v0.8.0 → v0.9.0     feat/elite-tui-interface ─────────┤
-~84 commits                                            ▼
-                    ✓ FastAPI + SSE token streaming
-                    ✓ Continuous batching engine
-                    ✓ rich Terminal UI (TUI)
-
-PHASE 5 ░░░░░░░░░░░░░░░░░░░░░░░░░
-"The Mastery"       perf/fused-layernorm-residual ─────┐
-v1.0.0              deploy/fp8-quantization ────────────┤
-~273 commits        feat/continuous-batching ────────────┤
-                    + 36 additional branches ────────────┤
-                                                        ▼
-                    ✓ Fused LayerNorm + Residual kernel
-                    ✓ INT8/FP8 weight packing
-                    ✓ 100% type-safety (mypy strict)
-                    ✓ Zero-error CI/CD gate
-                    ✓ Full docstring standardization
-
-──────────────────────────────────────────────────────────────────────────────
-v0.1.0  v0.2.0  v0.3.0  v0.4.0  v0.5.0  v0.6.0  v0.7.0  v0.8.0  v0.9.0  v1.0.0
-   │       │       │       │       │       │       │       │       │       │
-   └───────┴───────┴───────┴───────┴───────┴───────┴───────┴───────┴───────┘
-                              14 release tags
-```
-
----
-
-## Theoretical Foundations
+### Theoretical Foundations
 
 Key mathematical results underpinning the implementation:
 
@@ -386,7 +191,7 @@ Formal derivation of tokenizer compression ratio as a function of merge operatio
 
 ---
 
-## Reproducibility
+### Reproducibility
 
 All experiments are fully reproducible:
 
@@ -408,21 +213,21 @@ CI enforces: unit tests, kernel correctness tests, MFU regression gate (fails if
 
 ---
 
-## Citation
+### Citation
 
 ```bibtex
 @software{fast-gpt-lab,
   title   = {fast-gpt-lab: A Production-Grade LLM Research Engine},
   url     = {https://github.com/ammmanism/fast-gpt-lab},
-  note    = {827 commits, 5 engineering phases, Apache-2.0}
+  note    = {MIT licensed}
 }
 ```
 
 ---
 
-## License
+### License
 
-Apache 2.0 — see [LICENSE](LICENSE). Use it, fork it, ship it.
+MIT — see [LICENSE](LICENSE). Use it, fork it, ship it.
 
 ---
 

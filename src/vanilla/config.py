@@ -33,6 +33,7 @@ class GPTConfig:
     use_fp8: bool = False           # Experimental FP8 via transformer-engine
     use_flash_attn: bool = True     # Use FlashAttention-v2/v3 kernel
     use_triton_kernels: bool = True # Route LayerNorm + SwiGLU through Triton kernels
+    use_rope: bool = False          # Use RoPE instead of learned positional embeddings
 
     # ─── Named presets ────────────────────────────────────────────────────────
     @classmethod

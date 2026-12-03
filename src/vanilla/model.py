@@ -14,11 +14,14 @@ from .config import GPTConfig
 try:
     from src.kernels.fused_layernorm import fused_layer_norm
     from src.kernels.swiglu import fused_swiglu
+    from src.kernels.rotary import apply_rotary_emb, precompute_rope_freqs
 
     _HAS_FUSED_KERNELS = True
 except Exception:  # pragma: no cover - optional acceleration
     fused_layer_norm = None
     fused_swiglu = None
+    apply_rotary_emb = None
+    precompute_rope_freqs = None
     _HAS_FUSED_KERNELS = False
 
 # ─── Attention ────────────────────────────────────────────────────────────────
@@ -40,13 +43,14 @@ class CausalSelfAttention(nn.Module):
         self.n_embd = config.n_embd
         self.head_dim = config.n_embd // config.n_head
         self.dropout_p = config.attention_dropout
+        self.use_rope = getattr(config, "use_rope", False)
 
         # Fused QKV projection — single matmul for 3x throughput
         self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd, bias=config.bias)
         self.c_proj = nn.Linear(config.n_embd, config.n_embd, bias=config.bias)
         self.resid_drop = nn.Dropout(config.dropout)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, rope_cos: torch.Tensor = None, rope_sin: torch.Tensor = None) -> torch.Tensor:
         B, T, C = x.shape  # batch, seq_len, n_embd
 
         # ── QKV projection (fused) ─────────────────────────────────────────────
@@ -55,6 +59,10 @@ class CausalSelfAttention(nn.Module):
         q = q.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
         k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+
+        # ── Apply RoPE if enabled ───────────────────────────────────────────────
+        if self.use_rope and rope_cos is not None and rope_sin is not None:
+            q, k = apply_rotary_emb(q, k, rope_cos, rope_sin)
 
         # ── Scaled Dot-Product Attention (FlashAttention backend) ─────────────
         dp = self.dropout_p if self.training else 0.0
@@ -141,12 +149,12 @@ class Block(nn.Module):
         self.mlp  = build_mlp(config)
         self.use_triton = getattr(config, "use_triton_kernels", False) and _HAS_FUSED_KERNELS
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, rope_cos: torch.Tensor = None, rope_sin: torch.Tensor = None) -> torch.Tensor:
         if self.use_triton:
-            x = x + self.attn(fused_layer_norm(x, self.ln_1.weight, self.ln_1.bias))
+            x = x + self.attn(fused_layer_norm(x, self.ln_1.weight, self.ln_1.bias), rope_cos, rope_sin)
             x = x + self.mlp(fused_layer_norm(x, self.ln_2.weight, self.ln_2.bias))
             return x
-        x = x + self.attn(self.ln_1(x))   # residual + pre-norm attention
+        x = x + self.attn(self.ln_1(x), rope_cos, rope_sin)   # residual + pre-norm attention
         x = x + self.mlp(self.ln_2(x))    # residual + pre-norm FFN
         return x
 
@@ -169,26 +177,37 @@ class GPT(nn.Module):
         super().__init__()
         self.config = config
 
-        self.transformer = nn.ModuleDict({
+        transformer_dict = {
             "wte":  nn.Embedding(config.vocab_size, config.n_embd),  # token embeddings
-            "wpe":  nn.Embedding(config.block_size, config.n_embd),  # position embeddings
             "drop": nn.Dropout(config.dropout),
             "h":    nn.ModuleList([Block(config) for _ in range(config.n_layer)]),
             "ln_f": nn.LayerNorm(config.n_embd, bias=config.bias),
-        })
+        }
+        # Only create learned positional embeddings if NOT using RoPE
+        if not getattr(config, "use_rope", False):
+            transformer_dict["wpe"] = nn.Embedding(config.block_size, config.n_embd)
+        self.transformer = nn.ModuleDict(transformer_dict)
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
 
         # ── Weight tying ──────────────────────────────────────────────────────
-        # Rationale: vocab embedding & output projection share semantics.
-        # Paper: Press & Wolf, 2017 — "Using Output Embedding to Improve LMs"
         self.transformer["wte"].weight = self.lm_head.weight
+
+        # ── Precompute RoPE frequencies if enabled ─────────────────────────────
+        if getattr(config, "use_rope", False):
+            if precompute_rope_freqs is None:
+                raise RuntimeError("use_rope=True requires src.kernels.rotary (Triton or reference path)")
+            cos, sin = precompute_rope_freqs(
+                head_dim=config.n_embd // config.n_head,
+                seq_len=config.block_size,
+                device="cpu",  # will be moved to device in forward
+            )
+            self.register_buffer("rope_cos", cos, persistent=False)
+            self.register_buffer("rope_sin", sin, persistent=False)
 
         # ── Weight initialisation ─────────────────────────────────────────────
         self.apply(self._init_weights)
         for name, param in self.named_parameters():
             if name.endswith(("c_proj.weight", "down_proj.weight")):
-                # Special scaled init for residual projections (GPT-2 recipe)
-                # σ = 0.02 / √(2 * n_layer): prevents residual stream blow-up
                 std = config.init_std / math.sqrt(2 * config.n_layer)
                 nn.init.normal_(param, mean=0.0, std=std)
 
@@ -210,15 +229,25 @@ class GPT(nn.Module):
             f"Sequence length {T} > block_size {self.config.block_size}"
         )
         device = idx.device
-        pos = torch.arange(T, device=device)
+        use_rope = getattr(self.config, "use_rope", False)
 
         # ── Forward pass ──────────────────────────────────────────────────────
         tok_emb = self.transformer["wte"](idx)          # (B, T, n_embd)
-        pos_emb = self.transformer["wpe"](pos)          # (T, n_embd) → broadcast
-        x = self.transformer["drop"](tok_emb + pos_emb)
+
+        if use_rope:
+            # RoPE: no learned positional embeddings; positions handled in attention
+            x = self.transformer["drop"](tok_emb)
+            rope_cos = self.rope_cos[:T].to(device)
+            rope_sin = self.rope_sin[:T].to(device)
+        else:
+            # Learned absolute positional embeddings (GPT-2 style)
+            pos = torch.arange(T, device=device)
+            pos_emb = self.transformer["wpe"](pos)      # (T, n_embd) → broadcast
+            x = self.transformer["drop"](tok_emb + pos_emb)
+            rope_cos = rope_sin = None
 
         for block in self.transformer["h"]:
-            x = block(x)
+            x = block(x, rope_cos, rope_sin)
 
         x = self.transformer["ln_f"](x)
 
