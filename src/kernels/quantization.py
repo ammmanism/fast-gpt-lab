@@ -6,9 +6,10 @@ INT8: Symmetric per-tensor quantization (2x memory reduction)
 FP8:  E4M3/E5M2 via NVIDIA Transformer Engine (2x memory reduction)  
 FP4:  Experimental 4-bit quantization (4x memory reduction)
 """
+from typing import Optional
+
 import torch
 import torch.nn as nn
-from typing import Optional
 
 
 def quantize_int8(weight: torch.Tensor, scale: Optional[torch.Tensor] = None) -> tuple[torch.Tensor, torch.Tensor]:

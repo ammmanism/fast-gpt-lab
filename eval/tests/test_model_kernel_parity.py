@@ -1,7 +1,7 @@
 import torch
 
 from src.vanilla.config import GPTConfig
-from src.vanilla.model import GPT, _HAS_FUSED_KERNELS
+from src.vanilla.model import _HAS_FUSED_KERNELS, GPT
 
 
 def _build(use_triton: bool, seed: int = 1234) -> GPT:

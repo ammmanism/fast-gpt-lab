@@ -10,13 +10,13 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
-from src.vanilla.model import GPT
-from src.vanilla.config import GPTConfig
-from src.kernels.quantization import quantize_int8, dequantize_int8, QuantizedLinear
-from src.kernels.fp8_utils import is_fp8_available, FP8Context, estimate_fp8_savings
-from profiling.mfu import MFUProfiler, PEAK_TFLOPS
-from profiling.memory_auditor import MemoryAuditor
 from benchmarks.benchmark_suite import BenchmarkSuite
+from profiling.memory_auditor import MemoryAuditor
+from profiling.mfu import PEAK_TFLOPS, MFUProfiler
+from src.kernels.fp8_utils import FP8Context, estimate_fp8_savings, is_fp8_available
+from src.kernels.quantization import QuantizedLinear, dequantize_int8, quantize_int8
+from src.vanilla.config import GPTConfig
+from src.vanilla.model import GPT
 
 
 @dataclass

@@ -13,8 +13,8 @@ from .config import GPTConfig
 
 try:
     from src.kernels.fused_layernorm import fused_layer_norm
-    from src.kernels.swiglu import fused_swiglu
     from src.kernels.rotary import apply_rotary_emb, precompute_rope_freqs
+    from src.kernels.swiglu import fused_swiglu
 
     _HAS_FUSED_KERNELS = True
 except Exception:  # pragma: no cover - optional acceleration

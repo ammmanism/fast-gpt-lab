@@ -96,8 +96,8 @@ def _bench_layernorm(M, N, dtype, device):
     # torch.compile
     try:
         compiled = torch.compile(ref, mode="max-autotune", fullgraph=True)
-        _ = compiled(x, w, b, residual)
-        t_compile = _time_fn(lambda: compiled(x, w, b, residual))
+        _ = compiled()  # trigger compile
+        t_compile = _time_fn(compiled)
     except Exception as e:
         print(f"  torch.compile failed (expected on CPU without C++ compiler): {e}")
         t_compile = float("inf")
@@ -108,11 +108,12 @@ def _bench_layernorm(M, N, dtype, device):
 
     return {
         "op": "layernorm_residual",
-        "M": M, "N": N,
+        "M": M, "K": N, "N": N,  # K=N for LN to match SwiGLU schema
         "dtype": str(dtype),
         "t_eager_ms": round(t_eager, 3),
         "t_compile_ms": round(t_compile, 3),
-        "t_triton_ms": round(t_triton, 3),
+        "t_triton_dual_ms": round(t_triton, 3),  # renamed to match SwiGLU schema
+        "t_triton_cat_ms": round(t_triton, 3),   # same as dual for LN
     }
 
 
@@ -164,7 +165,7 @@ def main():
             print(f"  eager={row['t_eager_ms']:.2f}ms  compile={row['t_compile_ms']:.2f}ms  "
                   f"triton_dual={row['t_triton_dual_ms']:.2f}ms  triton_cat={row['t_triton_cat_ms']:.2f}ms")
         except torch.cuda.OutOfMemoryError:
-            print(f"  OOM, skipping")
+            print("  OOM, skipping")
             torch.cuda.empty_cache()
 
     # LayerNorm sweep: M rows, N=embedding dim
@@ -178,9 +179,9 @@ def main():
         try:
             row = _bench_layernorm(M, N, dtype, device)
             rows.append(row)
-            print(f"  eager={row['t_eager_ms']:.2f}ms  compile={row['t_compile_ms']:.2f}ms  triton={row['t_triton_ms']:.2f}ms")
+            print(f"  eager={row['t_eager_ms']:.2f}ms  compile={row['t_compile_ms']:.2f}ms  triton={row['t_triton_dual_ms']:.2f}ms")
         except torch.cuda.OutOfMemoryError:
-            print(f"  OOM, skipping")
+            print("  OOM, skipping")
             torch.cuda.empty_cache()
 
     # Write CSV
@@ -189,7 +190,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
-    print(f"\n✅ Wrote {len(rows)} rows to {args.out}")
+    print(f"\nWrote {len(rows)} rows to {args.out}")
 
 
 if __name__ == "__main__":
