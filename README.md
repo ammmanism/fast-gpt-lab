@@ -102,14 +102,14 @@ GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyo
 
 ### Engineering Whitepaper — Architectural Decision Records
 
-> 14 ADRs live in [`docs/`](docs/) (`ADR-001`–`ADR-015`, with an `ADR-004` numbering gap). Key decisions summarized below.
+> 14 ADRs live in [`docs/`](docs/) (`ADR-001`–`ADR-015`, with an `ADR-004` numbering gap). Three of them are summarized below and linked to their docs; two smaller decisions (fused LN+residual, weight tying) are recorded inline only.
 
-### ADR-001 · SwiGLU over GELU
+### ADR-002 · SwiGLU over GELU ([docs](docs/ADR-002-swiglu.md))
 
 **Decision**: Replace standard GELU activation with SwiGLU (`FFN(x) = (xW₁ ⊙ σ(xV)) W₂`).
 
 **Rationale**:
-- PaLM, LLaMA-2/3, Mistral all converge on SwiGLU — empirically outperforms GELU by ~0.3–0.6 ppl at equivalent compute.
+- PaLM, LLaMA-2/3, Mistral all converge on SwiGLU; Shazeer (2020, "GLU Variants Improve Transformer") reports quality gains at matched parameter count.
 - Gating mechanism creates implicit feature selection; no extra parameters needed vs standard FFN.
 - Fused Triton kernel eliminates two separate memory round-trips (gate + activation no longer split across ops).
 
@@ -117,7 +117,7 @@ GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyo
 
 ---
 
-### ADR-002 · SDPA for training; Triton FlashAttention forward as a readable reference
+### ADR-001 · SDPA for training; Triton FlashAttention forward as a readable reference ([docs](docs/ADR-001-flash-attention.md))
 
 **Decision**: Training attention routes through `F.scaled_dot_product_attention` (`is_causal=True`), which dispatches to PyTorch's FlashAttention / memory-efficient CUDA backends. A hand-written Triton FlashAttention **forward** (`src/kernels/flash_attention.py`, online softmax, O(N) memory) exists as a standalone no-grad path; its backward is deliberately **not** implemented — `src/kernels/flash_attn_bwd.py` raises `NotImplementedError` rather than returning uninitialized memory.
 
@@ -130,33 +130,33 @@ GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyo
 
 ---
 
-### ADR-003 · SLURM/MPI Native Detection over `torchrun`
+### ADR-010 · Multi-node bootstrap via SLURM/MPI env detection ([docs](docs/ADR-010-multi-node.md))
 
 **Decision**: `cluster_orchestrator.py` reads `SLURM_*` and `OMPI_*` env vars directly for rank/world_size bootstrap.
 
 **Rationale**:
 - `torchrun` introduces a rendezvous daemon — a single point of failure at 100+ node scale.
 - Direct SLURM integration allows scheduler-native fault recovery (job step restart vs full job restart).
-- Eliminates ~15s initialization overhead per training run from `torchrun` TCP store negotiation.
+- Removes the `torchrun` TCP-store rendezvous from the critical path.
 
-**Trade-off**: Requires explicit `srun` invocation in SLURM scripts. Documented in `infra/slurm/train.sbatch`.
+**Trade-off**: Requires explicit `srun` invocation in SLURM scripts.
 
 ---
 
-### ADR-004 · Fused LayerNorm + Residual Add
+### Inline decision · Fused LayerNorm + Residual Add
 
 **Decision**: Single Triton kernel combining `y = LayerNorm(x) + residual` rather than two sequential ops.
 
 **Rationale**:
 - Standard PyTorch: 2 memory reads (x, residual), 2 memory writes, 2 kernel launches, 2 SM occupancy windows.
 - Fused kernel: 1 read of input, 1 write of output, 1 kernel launch — halves memory bandwidth for this op.
-- In a 24-layer model, this op fires 48× per forward pass. Savings compound significantly at high throughput.
+- In a 12-layer model this op fires 24× per forward pass. Whether fusion wins is shape-dependent: on the T4 run it beat eager only above M≈4096 ([kernel CSV](benchmarks/results/colab_tesla_t4_20261203_110033_kernels.csv)).
 
 **Trade-off**: Harder to profile individually. Chrome trace instrumentation (`chrome_trace_analyzer.py`) compensates.
 
 ---
 
-### ADR-005 · Weight-Tied LM Head
+### Inline decision · Weight-Tied LM Head
 
 **Decision**: LM head shares weight matrix with token embedding layer.
 
@@ -169,7 +169,7 @@ GPTConfig.gpt2_medium() # 24L/16H/1024D — plus .gpt2_large() / .gpt2_xl() beyo
 
 ---
 
-*The remaining decisions are documented in [`docs/`](docs/): ADR-006 KV cache · ADR-007 quantization · ADR-008 telemetry · ADR-009 streaming datasets · ADR-010 multi-node · ADR-011 MFU tracking · ADR-012 trace visualization · ADR-013 tensor-core alignment · ADR-014 benchmarking standards · ADR-015 FastAPI streaming.*
+*The remaining decisions are documented in [`docs/`](docs/): ADR-006 KV cache · ADR-007 quantization · ADR-008 telemetry · ADR-009 streaming datasets · ADR-011 MFU tracking · ADR-012 trace visualization · ADR-013 tensor-core alignment · ADR-014 benchmarking standards · ADR-015 FastAPI streaming.*
 
 ---
 

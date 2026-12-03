@@ -16,15 +16,15 @@ This completely dominates GPU memory at long context lengths. Worse, it is **IO-
 
 ## Decision
 
-We use `torch.nn.functional.scaled_dot_product_attention` (SDPA) as the default backend, which routes to **FlashAttention-v2/v3** on CUDA.
+We use `torch.nn.functional.scaled_dot_product_attention` (SDPA) as the default backend, which routes to PyTorch's FlashAttention / memory-efficient CUDA backends.
 
-For maximum control and custom backward passes, a custom **Triton kernel** is available in `src/kernels/flash_attention.py`.
+For maximum control and readability, a hand-written **Triton forward kernel** is available in `src/kernels/flash_attention.py` (no-grad / inference only). A fused backward is future work — `src/kernels/flash_attn_bwd.py` raises `NotImplementedError` rather than returning uninitialized memory.
 
 ## Consequences
 
 **Positive:**
-- $4\times$ reduction in HBM IO → proportional throughput improvement
-- $O(N)$ memory → enables context lengths of 128K+ without OOM
+- Avoids HBM reads/writes of the $N \times N$ matrix (IO-complexity argument, Dao et al. 2022 — not a throughput claim measured in this repo)
+- $O(N)$ memory → enables longer contexts without OOM
 - No accuracy loss (mathematically equivalent to standard attention)
 
 **Negative:**
@@ -34,12 +34,15 @@ For maximum control and custom backward passes, a custom **Triton kernel** is av
 
 ## Alternatives Considered
 
-| Option | Memory | Speed | Complexity |
-|--------|--------|-------|------------|
-| Vanilla PyTorch | O(N²) | 1× | Low |
-| xFormers memory-efficient | O(N) | 1.8× | Medium |
-| **FlashAttention (chosen)** | **O(N)** | **2.1×** | **Medium** |
-| SAGE Attention | O(N) | 2.4× | High |
+| Option | Memory | Complexity |
+|--------|--------|------------|
+| Vanilla PyTorch | O(N²) | Low |
+| xFormers memory-efficient | O(N) | Medium |
+| **SDPA → FlashAttention (chosen)** | **O(N)** | **Low** |
+| SAGE Attention | O(N) | High |
+
+Speedups are hardware- and shape-dependent; this repo measures kernels empirically
+(see [`benchmarks/results/`](../benchmarks/results/)) rather than citing them.
 
 ## References
 - Dao et al. (2022) [FlashAttention](https://arxiv.org/abs/2205.14135)
