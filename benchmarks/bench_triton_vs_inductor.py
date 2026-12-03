@@ -37,6 +37,27 @@ def _time_fn(fn, warmup=5, repeat=20):
     return (time.perf_counter() - t0) / repeat * 1000  # ms
 
 
+def _try_compile(fn):
+    """
+    torch.compile with a graceful fallback chain: max-autotune -> default mode.
+
+    max-autotune benchmarked Triton GEMM templates on some GPU/dtype combos
+    (e.g. bf16 on Turing) and can fail where plain Inductor works, so the row
+    records which mode actually produced the number.
+    Returns (compiled_fn_or_None, mode_string).
+    """
+    for mode in ("max-autotune", None):
+        label = mode or "default"
+        try:
+            compiled = torch.compile(fn, mode=mode, fullgraph=True) if mode else torch.compile(fn, fullgraph=True)
+            compiled()  # trigger compile outside the timing region
+            return compiled, label
+        except Exception as e:
+            print(f"  torch.compile({label}) failed: {e}")
+            torch._dynamo.reset()  # clear any half-compiled graphs before retrying
+    return None, "failed"
+
+
 def _bench_swiglu(M, K, N, dtype, device):
     """Compare 4 backends for SwiGLU: eager, compile, triton-dual-gemm, triton-cat-gemm+epilogue."""
     x = torch.randn(M, K, device=device, dtype=dtype)
@@ -50,14 +71,9 @@ def _bench_swiglu(M, K, N, dtype, device):
         return F.silu(g) * (x @ w_up)
     t_eager = _time_fn(ref)
 
-    # torch.compile
-    try:
-        compiled = torch.compile(ref, mode="max-autotune", fullgraph=True)
-        _ = compiled()  # trigger compile
-        t_compile = _time_fn(compiled)
-    except Exception as e:
-        print(f"  torch.compile failed (expected on CPU without C++ compiler): {e}")
-        t_compile = float("inf")
+    # torch.compile (max-autotune with fallback; see _try_compile)
+    compiled, compile_mode = _try_compile(ref)
+    t_compile = _time_fn(compiled) if compiled is not None else float("inf")
 
     # Triton dual-GEMM (current fast-gpt-lab kernel)
     def triton_dual():
@@ -75,6 +91,7 @@ def _bench_swiglu(M, K, N, dtype, device):
         "op": "swiglu",
         "M": M, "K": K, "N": N,
         "dtype": str(dtype),
+        "compile_mode": compile_mode,
         "t_eager_ms": round(t_eager, 3),
         "t_compile_ms": round(t_compile, 3),
         "t_triton_dual_ms": round(t_triton_dual, 3),
@@ -93,14 +110,9 @@ def _bench_layernorm(M, N, dtype, device):
         return F.layer_norm(x, (N,), w, b) + residual
     t_eager = _time_fn(ref)
 
-    # torch.compile
-    try:
-        compiled = torch.compile(ref, mode="max-autotune", fullgraph=True)
-        _ = compiled()  # trigger compile
-        t_compile = _time_fn(compiled)
-    except Exception as e:
-        print(f"  torch.compile failed (expected on CPU without C++ compiler): {e}")
-        t_compile = float("inf")
+    # torch.compile (max-autotune with fallback; see _try_compile)
+    compiled, compile_mode = _try_compile(ref)
+    t_compile = _time_fn(compiled) if compiled is not None else float("inf")
 
     def triton_fused():
         return fused_layer_norm(x, w, b, residual)
@@ -110,6 +122,7 @@ def _bench_layernorm(M, N, dtype, device):
         "op": "layernorm_residual",
         "M": M, "K": N, "N": N,  # K=N for LN to match SwiGLU schema
         "dtype": str(dtype),
+        "compile_mode": compile_mode,
         "t_eager_ms": round(t_eager, 3),
         "t_compile_ms": round(t_compile, 3),
         "t_triton_dual_ms": round(t_triton, 3),  # renamed to match SwiGLU schema
